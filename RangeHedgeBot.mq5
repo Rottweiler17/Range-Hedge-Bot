@@ -15,12 +15,6 @@
 //+------------------------------------------------------------------+
 //| ENUMERATIONS                                                     |
 //+------------------------------------------------------------------+
-enum ENUM_INITIAL_DIR
-{
-   INITIAL_BUY_FIRST  = 0, // Buy First
-   INITIAL_SELL_FIRST = 1  // Sell First
-};
-
 enum ENUM_NEW_CYCLE_POLICY
 {
    POLICY_WAIT_FOR_PREVIOUS = 0 // Wait for previous cycle to finish
@@ -121,7 +115,6 @@ input int                   InpMaxEntries          = 10;                // Max E
 input double                InpRewardRatio         = 2.0;               // Reward Ratio (TP = Range * RewardRatio)
 input bool                  InpCloseAllOnAnyTP     = true;              // Close ALL Positions whenever ANY trade hits TP
 input bool                  InpCloseAllOnMaxEntryTP= true;              // Close All Positions when TP is hit after MaxEntries
-input ENUM_INITIAL_DIR      InpInitialDirection    = INITIAL_BUY_FIRST; // Initial Sequence Direction
 input ulong                 InpMagicNumber         = 123456;            // EA Magic Number
 input ENUM_NEW_CYCLE_POLICY InpNewCyclePolicy      = POLICY_WAIT_FOR_PREVIOUS; // New Cycle Policy
 
@@ -774,7 +767,7 @@ void ProcessCycleComplete()
 //+------------------------------------------------------------------+
 void SetupSequencePlan()
 {
-   ENUM_POSITION_TYPE currentDir = (InpInitialDirection == INITIAL_BUY_FIRST) ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+   ENUM_POSITION_TYPE currentDir = POSITION_TYPE_BUY;
 
    for(int i = 0; i < g_stackSize; i++)
    {

@@ -73,11 +73,11 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
   $$\text{RangeDistance} = \text{ReferenceHigh} - \text{ReferenceLow}$$
 - Price boundaries and range distance remain **locked for the entire trading cycle**.
 
-### 2. Initial Trigger, Dual-Trigger Protection & Single Deletion
+### 2. Dynamic Initial Trigger & Single Deletion
 - Places initial `BUY STOP #1` @ `ReferenceHigh` (Lot 1) and `SELL STOP #1` @ `ReferenceLow` (Lot 1). Both `SL = 0`.
-- **First Trigger**: When the FIRST order triggers (e.g., Buy #1):
-  - **Deletes ONLY the unused initial Sell Stop #1.**
-  - Immediately places `SELL STOP #2` @ `ReferenceLow` using Lot 2.
+- **First Trigger**: Whichever level market price breaks out to first (High or Low) **automatically & dynamically determines Entry #1**:
+  - If `BUY STOP #1` triggers first $\rightarrow$ `BUY #1` opens. EA deletes unused `SELL STOP #1` and places `SELL STOP #2` @ Low (Lot 2).
+  - If `SELL STOP #1` triggers first $\rightarrow$ `SELL #1` opens. EA deletes unused `BUY STOP #1` and places `BUY STOP #2` @ High (Lot 2).
 - **Dual-Trigger Protection**: If extreme volatility causes both initial orders to execute simultaneously, the EA detects `FIRST_TRIGGER_DUAL_ERROR`, logs the abnormality, and halts safely in `STATE_ERROR`.
 
 ### 3. Non-Deleting Accumulation Sequence (Entries 2 to 10)
@@ -114,7 +114,6 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 | **InpRewardRatio** | `double` | `2.0` | Reward ratio (TP = $\text{Entry} \pm \text{RangeDistance} \times \text{RewardRatio}$) |
 | **InpCloseAllOnAnyTP** | `bool` | `true` | Close ALL running positions & pending orders whenever ANY trade hits TP |
 | **InpCloseAllOnMaxEntryTP** | `bool` | `true` | Close all running positions when TP is hit after MaxEntries |
-| **InpInitialDirection** | `ENUM_INITIAL_DIR` | `INITIAL_BUY_FIRST` | Initial direction sequence (`BUY_FIRST` or `SELL_FIRST`) |
 | **InpMagicNumber** | `ulong` | `123456` | Magic Number for position/order identification |
 | **InpEnableSpreadFilter** | `bool` | `false` | Enable max spread filter |
 | **InpMaxSpreadPoints** | `int` | `30` | Max allowed spread in points |
