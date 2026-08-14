@@ -15,10 +15,6 @@
 //+------------------------------------------------------------------+
 //| ENUMERATIONS                                                     |
 //+------------------------------------------------------------------+
-enum ENUM_NEW_CYCLE_POLICY
-{
-   POLICY_WAIT_FOR_PREVIOUS = 0 // Wait for previous cycle to finish
-};
 
 enum ENUM_SAFETY_ACTION
 {
@@ -115,8 +111,8 @@ input int                   InpMaxEntries          = 10;                // Max E
 input double                InpRewardRatio         = 2.0;               // Reward Ratio (TP = Range * RewardRatio)
 input bool                  InpCloseAllOnAnyTP     = true;              // Close ALL Positions whenever ANY trade hits TP
 input bool                  InpCloseAllOnMaxEntryTP= true;              // Close All Positions when TP is hit after MaxEntries
+input bool                  InpWaitForPreviousCycle= true;              // Wait for Previous Cycle to Finish Before Starting New Cycle
 input ulong                 InpMagicNumber         = 123456;            // EA Magic Number
-input ENUM_NEW_CYCLE_POLICY InpNewCyclePolicy      = POLICY_WAIT_FOR_PREVIOUS; // New Cycle Policy
 
 input group "=== Execution & Spread Filters ==="
 input bool            InpEnableSpreadFilter = false;       // Enable Spread Filter
@@ -412,6 +408,13 @@ void ProcessWaitingForReference()
 
       if(isRefTime)
       {
+         // If set to wait for previous cycle, do not start a new cycle while one is running
+         if(InpWaitForPreviousCycle && g_state != STATE_WAITING_FOR_REFERENCE && g_state != STATE_CYCLE_COMPLETE)
+         {
+            Print("[RHB POLICY] Reference time reached, but an active cycle is currently running. Waiting for active cycle to finish.");
+            return;
+         }
+
          if(rates[i].time <= g_lastClosedRefTime)
             continue;
 

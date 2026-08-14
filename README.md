@@ -114,16 +114,11 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 | **InpRewardRatio** | `double` | `2.0` | Reward ratio (TP = $\text{Entry} \pm \text{RangeDistance} \times \text{RewardRatio}$) |
 | **InpCloseAllOnAnyTP** | `bool` | `true` | Close ALL running positions & pending orders whenever ANY trade hits TP |
 | **InpCloseAllOnMaxEntryTP** | `bool` | `true` | Close all running positions when TP is hit after MaxEntries |
+| **InpWaitForPreviousCycle** | `bool` | `true` | Wait for Previous Cycle to Finish Before Starting New Cycle |
 | **InpMagicNumber** | `ulong` | `123456` | Magic Number for position/order identification |
 | **InpEnableSpreadFilter** | `bool` | `false` | Enable max spread filter |
 | **InpMaxSpreadPoints** | `int` | `30` | Max allowed spread in points |
 | **InpMaxDeviationPoints** | `ulong` | `10` | Max slippage/deviation points |
-| **InpEnableMaxFloatingLoss** | `bool` | `false` | Enable Max Floating Loss Safety Filter |
-| **InpMaxFloatingLoss** | `double` | `0.0` | Max floating loss threshold ($) |
-| **InpEnableMaxDrawdown** | `bool` | `false` | Enable Max Drawdown Safety Filter |
-| **InpMaxDrawdownPercent**| `double` | `0.0` | Max account drawdown threshold (%) |
-| **InpEnableMaxTotalLots** | `bool` | `false` | Enable Max Total Exposure Filter |
-| **InpMaxTotalLots** | `double` | `0.0` | Max total exposure limit (Open + Pending Lots) |
 
 ---
 
