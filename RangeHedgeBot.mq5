@@ -279,7 +279,9 @@ void OnTick()
          break;
 
       case STATE_INITIAL_ORDERS_PLACED:
-         ProcessInitialOrdersPlaced();
+         ProcessWaitingForReference();
+         if(g_state == STATE_INITIAL_ORDERS_PLACED)
+            ProcessInitialOrdersPlaced();
          break;
 
       case STATE_ENTRY_SEQUENCE:
@@ -423,15 +425,34 @@ void ProcessWaitingForReference()
 
       if(isRefTime)
       {
-         // If set to wait for previous cycle, do not start a new cycle while one is running
-         if(InpWaitForPreviousCycle && g_state != STATE_WAITING_FOR_REFERENCE && g_state != STATE_CYCLE_COMPLETE)
+         int openCount = 0;
+         for(int p = PositionsTotal() - 1; p >= 0; p--)
          {
-            Print("[RHB POLICY] Reference time reached, but an active cycle is currently running. Waiting for active cycle to finish.");
+            if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
+               openCount++;
+         }
+
+         // If set to wait for previous cycle, do not start a new cycle while positions are open
+         if(InpWaitForPreviousCycle && openCount > 0)
+         {
+            Print("[RHB POLICY] Reference time reached, but an active position is currently running. Waiting for cycle to finish.");
             return;
          }
 
          if(rates[i].time <= g_lastClosedRefTime)
             continue;
+
+         // Clear untriggered initial pending orders from previous session
+         if(openCount == 0 && g_state != STATE_WAITING_FOR_REFERENCE)
+         {
+            Print("[NEW REFERENCE SESSION] Clearing untriggered initial pending orders from previous session...");
+            for(int o = OrdersTotal() - 1; o >= 0; o--)
+            {
+               if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+                  g_trade.OrderDelete(g_orderInfo.Ticket());
+            }
+            ResetStack();
+         }
 
          g_refCandleTime = rates[i].time;
          g_refHigh       = NormalizePrice(rates[i].high);
