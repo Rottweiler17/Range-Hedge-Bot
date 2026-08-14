@@ -279,9 +279,7 @@ void OnTick()
          break;
 
       case STATE_INITIAL_ORDERS_PLACED:
-         ProcessWaitingForReference();
-         if(g_state == STATE_INITIAL_ORDERS_PLACED)
-            ProcessInitialOrdersPlaced();
+         ProcessInitialOrdersPlaced();
          break;
 
       case STATE_ENTRY_SEQUENCE:
@@ -454,10 +452,11 @@ void ProcessWaitingForReference()
             ResetStack();
          }
 
-         g_refCandleTime = rates[i].time;
-         g_refHigh       = NormalizePrice(rates[i].high);
-         g_refLow        = NormalizePrice(rates[i].low);
-         g_rangeDistance = NormalizePrice(g_refHigh - g_refLow);
+         g_refCandleTime     = rates[i].time;
+         g_lastClosedRefTime = rates[i].time;
+         g_refHigh           = NormalizePrice(rates[i].high);
+         g_refLow            = NormalizePrice(rates[i].low);
+         g_rangeDistance     = NormalizePrice(g_refHigh - g_refLow);
 
          if(g_rangeDistance <= 0)
          {
