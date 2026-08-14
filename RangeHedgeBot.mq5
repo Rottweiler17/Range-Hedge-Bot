@@ -1383,7 +1383,7 @@ void UpdateChartDashboard()
    text += StringFormat(" Reference Low       : %s\n", (g_refLow > 0) ? DoubleToString(g_refLow, _Digits) : "N/A");
    text += StringFormat(" Range Distance      : %s pts\n", (g_rangeDistance > 0) ? DoubleToString(g_rangeDistance / _Point, 0) : "N/A");
    text += StringFormat(" Reward Ratio (RR)   : 1:%.1f\n", InpRewardRatio);
-   text += StringFormat(" Stop Loss (SL)      : NONE (0.0)\n");
+   text += " Stop Loss (SL)      : NONE (0.0)\n";
    text += "----------------------------------------\n";
    text += StringFormat(" Cycle ID            : %s\n", (g_cycleID != "") ? g_cycleID : "None");
    text += StringFormat(" State               : %s\n", modeStr);
