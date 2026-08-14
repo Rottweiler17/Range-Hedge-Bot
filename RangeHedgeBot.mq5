@@ -16,6 +16,12 @@
 //| ENUMERATIONS                                                     |
 //+------------------------------------------------------------------+
 
+enum ENUM_REF_MODE
+{
+   REF_MODE_SESSION_TIMES = 0, // Scheduled Daily Sessions (e.g. 08:00, 13:30, 00:00, 18:00)
+   REF_MODE_CONTINUOUS    = 1  // Continuous (Use Next Closed Candle after Cycle Complete)
+};
+
 enum ENUM_SAFETY_ACTION
 {
    SAFETY_CLOSE_ALL_AND_HALT = 0, // Close all positions & halt EA
@@ -72,7 +78,8 @@ struct SequenceEntry
 //| INPUT PARAMETERS                                                 |
 //+------------------------------------------------------------------+
 input group "=== Reference Candle Settings ==="
-input ENUM_TIMEFRAMES InpRefTimeframe  = PERIOD_M5;   // Reference Timeframe
+input ENUM_TIMEFRAMES InpRefTimeframe  = PERIOD_M5;              // Reference Timeframe
+input ENUM_REF_MODE   InpRefMode       = REF_MODE_SESSION_TIMES; // Reference Candle Mode
 
 input group "--- Reference Session 1 ---"
 input bool            InpEnableSession1= true;        // Enable Session 1
@@ -410,26 +417,34 @@ void ProcessWaitingForReference()
    ArraySetAsSeries(rates, true);
    if(CopyRates(_Symbol, InpRefTimeframe, 1, 5, rates) <= 0) return;
 
+   int openCount = 0;
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
+         openCount++;
+   }
+
    for(int i = 0; i < ArraySize(rates); i++)
    {
-      MqlDateTime dt;
-      TimeToStruct(rates[i].time, dt);
-
       bool isRefTime = false;
-      if(InpEnableSession1 && dt.hour == InpRefHour1 && dt.min == InpRefMinute1) isRefTime = true;
-      if(InpEnableSession2 && dt.hour == InpRefHour2 && dt.min == InpRefMinute2) isRefTime = true;
-      if(InpEnableSession3 && dt.hour == InpRefHour3 && dt.min == InpRefMinute3) isRefTime = true;
-      if(InpEnableSession4 && dt.hour == InpRefHour4 && dt.min == InpRefMinute4) isRefTime = true;
+
+      if(InpRefMode == REF_MODE_SESSION_TIMES)
+      {
+         MqlDateTime dt;
+         TimeToStruct(rates[i].time, dt);
+         if(InpEnableSession1 && dt.hour == InpRefHour1 && dt.min == InpRefMinute1) isRefTime = true;
+         if(InpEnableSession2 && dt.hour == InpRefHour2 && dt.min == InpRefMinute2) isRefTime = true;
+         if(InpEnableSession3 && dt.hour == InpRefHour3 && dt.min == InpRefMinute3) isRefTime = true;
+         if(InpEnableSession4 && dt.hour == InpRefHour4 && dt.min == InpRefMinute4) isRefTime = true;
+      }
+      else if(InpRefMode == REF_MODE_CONTINUOUS)
+      {
+         // In continuous mode, any closed candle newer than g_lastClosedRefTime is a valid reference candle
+         isRefTime = true;
+      }
 
       if(isRefTime)
       {
-         int openCount = 0;
-         for(int p = PositionsTotal() - 1; p >= 0; p--)
-         {
-            if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
-               openCount++;
-         }
-
          // If set to wait for previous cycle, do not start a new cycle while positions are open
          if(InpWaitForPreviousCycle && openCount > 0)
          {
@@ -476,7 +491,8 @@ void ProcessWaitingForReference()
          Print("[REFERENCE] Candle Closed at ", TimeToString(g_refCandleTime), 
                " | High=", DoubleToString(g_refHigh, _Digits), 
                " | Low=", DoubleToString(g_refLow, _Digits), 
-               " | Range=", DoubleToString(g_rangeDistance, _Digits));
+               " | Range=", DoubleToString(g_rangeDistance, _Digits),
+               " | Mode=", (InpRefMode == REF_MODE_CONTINUOUS ? "CONTINUOUS" : "SESSION_TIMES"));
 
          g_state = STATE_REFERENCE_LOCKED;
          PersistState();
@@ -1584,8 +1600,10 @@ void UpdateChartDashboard()
    text += "========================================\n";
    text += "          RANGE HEDGE BOT v2.0\n";
    text += "========================================\n";
+   text += StringFormat(" Reference Mode     : %s\n", (InpRefMode == REF_MODE_CONTINUOUS ? "CONTINUOUS (Next Closed Candle)" : "SCHEDULED SESSIONS"));
    text += StringFormat(" Reference Timeframe : %s\n", EnumToString(InpRefTimeframe));
-   text += StringFormat(" Reference Sessions  : %s\n", sessionsStr);
+   if(InpRefMode == REF_MODE_SESSION_TIMES)
+      text += StringFormat(" Reference Sessions  : %s\n", sessionsStr);
    text += StringFormat(" Reference High      : %s\n", (g_refHigh > 0) ? DoubleToString(g_refHigh, _Digits) : "N/A");
    text += StringFormat(" Reference Low       : %s\n", (g_refLow > 0) ? DoubleToString(g_refLow, _Digits) : "N/A");
    text += StringFormat(" Range Distance      : %s pts\n", (g_rangeDistance > 0) ? DoubleToString(g_rangeDistance / _Point, 0) : "N/A");
