@@ -852,6 +852,9 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
 //+------------------------------------------------------------------+
 void SyncStackWithBroker()
 {
+   // Do not sync stack if EA is waiting for a new reference candle or halted in error
+   if(g_state == STATE_WAITING_FOR_REFERENCE || g_state == STATE_ERROR)
+      return;
    for(int i = 0; i < g_stackSize; i++)
    {
       if(g_stack[i].status == STATUS_PENDING && g_stack[i].pendingTicket > 0)
@@ -1401,6 +1404,7 @@ void CloseAllCyclePositions(string reason)
 {
    Print("[BASKET CLOSE] Reason: ", reason, " | Closing all open positions & pending orders for cycle ", g_cycleID);
 
+   // 1. Delete all pending orders
    for(int o = OrdersTotal() - 1; o >= 0; o--)
    {
       if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
@@ -1410,6 +1414,7 @@ void CloseAllCyclePositions(string reason)
       }
    }
 
+   // 2. Close all open positions
    for(int p = PositionsTotal() - 1; p >= 0; p--)
    {
       if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
@@ -1420,16 +1425,24 @@ void CloseAllCyclePositions(string reason)
       }
    }
 
-   for(int i = 0; i < g_stackSize; i++)
-   {
-      if(g_stack[i].status == STATUS_OPEN || g_stack[i].status == STATUS_PENDING)
-         g_stack[i].status = STATUS_CLOSED_TP;
-      g_stack[i].positionTicket = 0;
-      g_stack[i].pendingTicket  = 0;
-   }
+   // 3. Record last closed reference time to prevent re-triggering same candle
+   g_lastClosedRefTime = g_refCandleTime;
 
-   g_state = STATE_CYCLE_COMPLETE;
-   PersistState();
-   Print("[BASKET CLOSE] All positions and orders closed. Cycle ", g_cycleID, " complete.");
+   // 4. Reset internal sequence stack and clear persistent state
+   ResetStack();
+   ClearPersistentState();
+
+   // 5. Delete chart visual lines
+   ObjectsDeleteAll(0, PREFIX_HLINE_HIGH);
+   ObjectsDeleteAll(0, PREFIX_HLINE_LOW);
+
+   // 6. Transition state directly to WAITING FOR REFERENCE
+   g_state         = STATE_WAITING_FOR_REFERENCE;
+   g_cycleID       = "";
+   g_refHigh       = 0.0;
+   g_refLow        = 0.0;
+   g_rangeDistance = 0.0;
+
+   Print("[BASKET CLOSE] All positions and orders closed. EA reset to WAITING FOR REFERENCE.");
 }
 //+------------------------------------------------------------------+
