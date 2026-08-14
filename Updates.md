@@ -1682,3 +1682,38 @@ CYCLE COMPLETE
 ```
 
 This behavior must remain exactly as specified.
+
+---
+
+## 47. MULTI-SESSION REFERENCE CANDLE SUPPORT
+- EA upgraded to support up to 4 configurable daily reference session times:
+  - **Session 1**: `InpEnableSession1` (Default `08:00` - London Open)
+  - **Session 2**: `InpEnableSession2` (Default `13:30` - NY Open)
+  - **Session 3**: `InpEnableSession3` (Default `00:00` - Asian Open)
+  - **Session 4**: `InpEnableSession4` (Default `18:00` - Custom Evening)
+- `ProcessWaitingForReference()` evaluates closed candles against all enabled session times.
+
+## 48. BOOLEAN NEW-CYCLE POLICY
+- Simplified `InpNewCyclePolicy` into a clean boolean input: `InpWaitForPreviousCycle` (`true`/`false`).
+- When `true`, EA waits for active running cycle to complete before starting next reference session cycle.
+
+## 49. DYNAMIC INITIAL DIRECTION
+- Removed redundant `InpInitialDirection` input. Initial entry direction is 100% dynamically determined by market price breakout (High vs Low).
+
+## 50. IMMEDIATE CYCLE RESET & STATE TRANSITION FIX
+- `CloseAllCyclePositions()` resets state immediately to `STATE_WAITING_FOR_REFERENCE`.
+- Deletes visual chart lines, clears terminal global variables, and sets `g_lastClosedRefTime = g_refCandleTime`.
+- Guard added to `SyncStackWithBroker()` to prevent resurrecting closed cycles.
+
+## 51. STRATEGY TESTER DEAL INSPECTION & FALSE MANUAL INTERVENTION BYPASS
+- `OnTradeTransaction()` verifies deal prices against sequence TP levels (`g_stack[i].tpPrice`).
+- `!MQLInfoInteger(MQL_TESTER)` bypasses manual client intervention halts during Strategy Tester automated TP deal execution.
+
+## 52. INSTANT BREAKOUT MARKET EXECUTION & STOPS-LEVEL AUTO-ADJUSTMENT
+- `PlacePendingOrder()` checks if market price is already past High/Low at candle close and opens instant Market Orders (BUY/SELL) rather than failing on invalid pending stop orders.
+- Auto-adjusts pending stop prices if closer than broker's minimum stops distance (`SYMBOL_TRADE_STOPS_LEVEL`).
+
+## 53. INDEPENDENT DUAL INITIAL PENDING ORDER TRACKING
+- `g_initialBuyTicket` and `g_initialSellTicket` track initial orders independently.
+- Guarantees both `BUY STOP #1` @ High and `SELL STOP #1` @ Low are placed and verified independently at reference candle close.
+
