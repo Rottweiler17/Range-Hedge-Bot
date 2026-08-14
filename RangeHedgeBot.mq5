@@ -645,6 +645,20 @@ void ProcessInitialOrdersPlaced()
       g_stack[0].positionTicket = triggeredPosTicket;
       g_stack[0].direction      = triggeredDir;
 
+      // CRITICAL: Recalculate tpPrice based on ACTUAL triggered direction
+      // SetupSequencePlan always pre-fills g_stack[0] as BUY. If SELL triggered,
+      // tpPrice would be wrong (BUY TP above entry instead of SELL TP below entry)
+      if(PositionSelectByTicket(triggeredPosTicket))
+      {
+         double actualEntry = g_posInfo.PriceOpen();
+         g_stack[0].entryPrice = actualEntry;
+         if(triggeredDir == POSITION_TYPE_BUY)
+            g_stack[0].tpPrice = NormalizePrice(actualEntry + (g_rangeDistance * InpRewardRatio));
+         else
+            g_stack[0].tpPrice = NormalizePrice(actualEntry - (g_rangeDistance * InpRewardRatio));
+         Print("[FIRST TRIGGER] Updated Entry #1 tpPrice=", DoubleToString(g_stack[0].tpPrice, _Digits), " based on actual entry=", DoubleToString(actualEntry, _Digits), " dir=", EnumToString(triggeredDir));
+      }
+
       // Immediately place NEXT pending order #2 on opposite side
       if(InpMaxEntries >= 2)
       {
@@ -663,6 +677,11 @@ void ProcessInitialOrdersPlaced()
 void ProcessEntrySequence()
 {
    SyncStackWithBroker();
+
+   // CRITICAL GUARD: If SyncStackWithBroker triggered a basket close (TP detected),
+   // state has changed to WAITING_FOR_REFERENCE. Do NOT continue executing.
+   if(g_state != STATE_ENTRY_SEQUENCE)
+      return;
 
    // Check if ANY open position reaches Take Profit price
    if(InpCloseAllOnAnyTP)
@@ -729,6 +748,12 @@ void ProcessEntrySequence()
          waitingPendingSeq = g_stack[i].sequenceNum;
       }
    }
+
+   // CRITICAL GUARD: If no open positions exist (stack was reset mid-function or
+   // all positions closed), do NOT attempt to place new orders (would cause
+   // array out-of-bounds on g_stack[highestOpenSeq - 1] when highestOpenSeq == 0)
+   if(highestOpenSeq <= 0)
+      return;
 
    if(highestOpenSeq >= InpMaxEntries)
    {
@@ -975,9 +1000,9 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
    else if(dir == POSITION_TYPE_SELL && validPrice >= currentBid - minDistance)
       validPrice = NormalizePrice(currentBid - minDistance - (2 * _Point));
 
-   Print("[ORDER REQUEST] Placing ", EnumToString(orderType), " #", seqNum, " Lot=", lot, " Price=", price, " TP=", tp, " SL=0 (Comment=", comment, ")");
+   Print("[ORDER REQUEST] Placing ", EnumToString(orderType), " #", seqNum, " Lot=", lot, " Price=", validPrice, " TP=", tp, " SL=0 (Comment=", comment, ")");
 
-   if(g_trade.OrderOpen(_Symbol, orderType, lot, 0.0, price, sl, tp, ORDER_TIME_GTC, 0, comment))
+   if(g_trade.OrderOpen(_Symbol, orderType, lot, 0.0, validPrice, sl, tp, ORDER_TIME_GTC, 0, comment))
    {
       ulong orderTicket = g_trade.ResultOrder();
       g_stack[idx].pendingTicket = orderTicket;
