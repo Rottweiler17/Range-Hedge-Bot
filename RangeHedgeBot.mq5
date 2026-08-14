@@ -5,8 +5,8 @@
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2026, Range Hedge Bot"
 #property link      "https://www.mql5.com"
-#property version   "1.00"
-#property description "MT5 Range Hedge Bot - Accumulating Range Hedge EA"
+#property version   "2.00"
+#property description "MT5 Range Hedge Bot - Production Hardened Accumulating Range Hedge EA"
 
 #include <Trade\Trade.mqh>
 #include <Trade\PositionInfo.mqh>
@@ -23,21 +23,33 @@ enum ENUM_INITIAL_DIR
 
 enum ENUM_NEW_CYCLE_POLICY
 {
-   POLICY_WAIT_FOR_PREVIOUS    = 0, // Wait for previous cycle to finish
-   POLICY_FORCE_CLOSE_PREVIOUS = 1, // Force close previous cycle
-   POLICY_ALLOW_MULTIPLE       = 2  // Allow multiple cycles
+   POLICY_WAIT_FOR_PREVIOUS = 0 // Wait for previous cycle to finish
+};
+
+enum ENUM_SAFETY_ACTION
+{
+   SAFETY_CLOSE_ALL_AND_HALT = 0, // Close all positions & halt EA
+   SAFETY_HALT_ONLY          = 1  // Halt EA without closing open positions
+};
+
+enum ENUM_FIRST_TRIGGER
+{
+   FIRST_TRIGGER_UNDECIDED  = 0, // No initial order triggered yet
+   FIRST_TRIGGER_BUY        = 1, // Buy Stop #1 triggered first
+   FIRST_TRIGGER_SELL       = 2, // Sell Stop #1 triggered first
+   FIRST_TRIGGER_DUAL_ERROR = 3  // Both initial orders triggered (Abnormal)
 };
 
 enum ENUM_EA_STATE
 {
-   STATE_WAITING_FOR_REFERENCE, // Waiting for reference candle to close
-   STATE_REFERENCE_LOCKED,      // Reference High/Low locked
-   STATE_INITIAL_ORDERS_PLACED, // Initial Buy & Sell stop orders placed
-   STATE_ENTRY_SEQUENCE,        // Entry sequence active (entries 1..N)
-   STATE_MAX_ENTRY_REACHED,     // Max entries triggered
-   STATE_UNWIND_MODE,           // Unwind mode active
-   STATE_CYCLE_COMPLETE,        // Current cycle complete
-   STATE_ERROR                  // Critical error / halt
+   STATE_WAITING_FOR_REFERENCE = 0, // Waiting for reference candle to close
+   STATE_REFERENCE_LOCKED      = 1, // Reference High/Low locked
+   STATE_INITIAL_ORDERS_PLACED = 2, // Initial Buy & Sell stop orders placed
+   STATE_ENTRY_SEQUENCE        = 3, // Entry sequence active (entries 1..N)
+   STATE_MAX_ENTRY_REACHED     = 4, // Max entries triggered
+   STATE_UNWIND_MODE           = 5, // Unwind mode active
+   STATE_CYCLE_COMPLETE        = 6, // Current cycle complete
+   STATE_ERROR                 = 7  // Critical error / halt
 };
 
 enum ENUM_ENTRY_STATUS
@@ -89,8 +101,8 @@ input double          InpLot10         = 0.24;        // Lot 10
 input group "=== Strategy Parameters ==="
 input int                   InpMaxEntries          = 10;                // Max Entries (Default 10)
 input double                InpRewardRatio         = 2.0;               // Reward Ratio (TP = Range * RewardRatio)
-input bool                  InpCloseAllOnAnyTP     = true;              // Close ALL Running Positions whenever ANY trade hits TP (1..10)
-input bool                  InpCloseAllOnMaxEntryTP= true;              // Close All Running Positions when TP is hit after MaxEntries
+input bool                  InpCloseAllOnAnyTP     = true;              // Close ALL Positions whenever ANY trade hits TP
+input bool                  InpCloseAllOnMaxEntryTP= true;              // Close All Positions when TP is hit after MaxEntries
 input ENUM_INITIAL_DIR      InpInitialDirection    = INITIAL_BUY_FIRST; // Initial Sequence Direction
 input ulong                 InpMagicNumber         = 123456;            // EA Magic Number
 input ENUM_NEW_CYCLE_POLICY InpNewCyclePolicy      = POLICY_WAIT_FOR_PREVIOUS; // New Cycle Policy
@@ -101,10 +113,14 @@ input int             InpMaxSpreadPoints    = 30;          // Max Spread (Points
 input ulong           InpMaxDeviationPoints = 10;          // Max Slippage/Deviation (Points)
 
 input group "=== Risk & Safety Controls ==="
-input double          InpMaxFloatingLoss    = 0.0;         // Max Floating Loss ($/Account Currency, 0=Disabled)
-input double          InpMaxDrawdownPercent = 0.0;         // Max Drawdown % (0=Disabled)
-input double          InpMaxTotalLots       = 0.0;         // Max Combined Open Lots (0=Disabled)
-input bool            InpAllowManualIntervention = false;  // Allow Manual Intervention
+input bool            InpEnableMaxFloatingLoss  = false;                  // Enable Max Floating Loss Filter
+input double          InpMaxFloatingLoss        = 0.0;                    // Max Floating Loss ($ / Account Currency)
+input bool            InpEnableMaxDrawdown      = false;                  // Enable Max Drawdown Filter
+input double          InpMaxDrawdownPercent     = 0.0;                    // Max Drawdown %
+input bool            InpEnableMaxTotalLots     = false;                  // Enable Max Total Exposure Filter
+input double          InpMaxTotalLots           = 0.0;                    // Max Total Exposure Lots (Open + Pending)
+input ENUM_SAFETY_ACTION InpSafetyAction        = SAFETY_CLOSE_ALL_AND_HALT; // Action when safety limit breached
+input bool            InpAllowManualIntervention= false;                  // Allow Manual Intervention
 
 //+------------------------------------------------------------------+
 //| GLOBAL VARIABLES                                                 |
@@ -113,20 +129,27 @@ CTrade            g_trade;
 CPositionInfo     g_posInfo;
 COrderInfo        g_orderInfo;
 
-ENUM_EA_STATE     g_state = STATE_WAITING_FOR_REFERENCE;
-datetime          g_refCandleTime = 0;
-double            g_refHigh       = 0.0;
-double            g_refLow        = 0.0;
-double            g_rangeDistance = 0.0;
-string            g_cycleID       = "";
+ENUM_EA_STATE     g_state               = STATE_WAITING_FOR_REFERENCE;
+ENUM_FIRST_TRIGGER g_firstTrigger       = FIRST_TRIGGER_UNDECIDED;
+datetime          g_refCandleTime       = 0;
+double            g_refHigh             = 0.0;
+double            g_refLow              = 0.0;
+double            g_rangeDistance       = 0.0;
+string            g_cycleID             = "";
+
+ulong             g_initialBuyTicket    = 0;
+ulong             g_initialSellTicket   = 0;
 
 SequenceEntry     g_stack[];
-int               g_stackSize     = 0;
-datetime          g_lastClosedRefTime = 0; // Remembers finished cycles
-datetime          g_lastSpreadLogTime = 0;
+int               g_stackSize           = 0;
+datetime          g_lastClosedRefTime   = 0;
+datetime          g_lastSpreadLogTime   = 0;
+double            g_maxFloatingDD       = 0.0;
+datetime          g_cycleStartTime      = 0;
 
-const string      PREFIX_HLINE_HIGH = "RHB_RefHigh_";
-const string      PREFIX_HLINE_LOW  = "RHB_RefLow_";
+const string      PREFIX_HLINE_HIGH     = "RHB_RefHigh_";
+const string      PREFIX_HLINE_LOW      = "RHB_RefLow_";
+const string      GV_PREFIX             = "RHB_";
 
 // Forward declarations
 void ResetStack();
@@ -153,6 +176,9 @@ void ProcessInitialOrdersPlaced();
 void ProcessEntrySequence();
 void ProcessUnwindMode();
 void ProcessCycleComplete();
+void PersistState();
+void ClearPersistentState();
+double CalculateTotalExposure();
 
 //+------------------------------------------------------------------+
 //| Expert initialization function                                   |
@@ -163,7 +189,7 @@ int OnInit()
    ENUM_ACCOUNT_MARGIN_MODE marginMode = (ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE);
    if(marginMode != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
    {
-      Alert("[RHB ERROR] MT5 Alternating Hedge Bot REQUIRES a Hedging account! Netting/Exchange accounts are not supported.");
+      Alert("[RHB ERROR] MT5 Range Hedge Bot REQUIRES a Hedging account! Netting/Exchange accounts are not supported.");
       Print("[RHB ERROR] Account margin mode is ", EnumToString(marginMode), ". Initialization aborted.");
       return INIT_FAILED;
    }
@@ -185,17 +211,20 @@ int OnInit()
    ArrayResize(g_stack, g_stackSize);
    ResetStack();
 
-   // 5. Attempt Restart State Recovery
-   Print("[RHB] Initializing EA on ", _Symbol, ". Checking existing state...");
+   // 5. Attempt Restart State Recovery (From Persistent Storage & Broker)
+   Print("[RHB] Initializing Range Hedge Bot on ", _Symbol, ". Magic=", InpMagicNumber, ". Checking state...");
    bool recovered = RecoverState();
 
    if(recovered)
    {
-      Print("[RHB] Successfully recovered active cycle: ", g_cycleID, " State: ", EnumToString(g_state));
+      Print("[RHB RECOVERY] Successfully recovered active cycle: ", g_cycleID, 
+            " State: ", EnumToString(g_state), 
+            " FirstTrigger: ", EnumToString(g_firstTrigger));
    }
    else
    {
       g_state = STATE_WAITING_FOR_REFERENCE;
+      g_firstTrigger = FIRST_TRIGGER_UNDECIDED;
       Print("[RHB] No active cycle found. State set to WAITING_FOR_REFERENCE.");
    }
 
@@ -210,11 +239,12 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    Comment("");
-   // Clean up horizontal lines if cycle is complete or EA removed
    if(reason == REASON_REMOVE || g_state == STATE_CYCLE_COMPLETE)
    {
       ObjectsDeleteAll(0, PREFIX_HLINE_HIGH);
       ObjectsDeleteAll(0, PREFIX_HLINE_LOW);
+      if(g_state == STATE_CYCLE_COMPLETE)
+         ClearPersistentState();
    }
 }
 
@@ -251,7 +281,8 @@ void OnTick()
 
       case STATE_MAX_ENTRY_REACHED:
          g_state = STATE_UNWIND_MODE;
-         Print("[RHB] Transitioning to UNWIND MODE.");
+         PersistState();
+         Print("[RHB] Entry #", InpMaxEntries, " reached. Switching to UNWIND MODE.");
          ProcessUnwindMode();
          break;
 
@@ -264,11 +295,11 @@ void OnTick()
          break;
 
       case STATE_ERROR:
-         // Halted due to safety or manual intervention failure
+         // EA halted due to safety breach or abnormal state
          break;
    }
 
-   // 3. Keep visual dashboard refreshed
+   // 3. Keep visual dashboard & persistent telemetry refreshed
    UpdateChartDashboard();
 }
 
@@ -279,12 +310,67 @@ void OnTradeTransaction(const MqlTradeTransaction& trans,
                         const MqlTradeRequest& request,
                         const MqlTradeResult& result)
 {
-   // Process transactions relevant to our Magic Number & Symbol
+   // Filter by symbol
+   if(trans.symbol != _Symbol && trans.symbol != "") return;
+
+   // 1. Inspect Deal Additions for Genuine TP Execution & Manual Closure
+   if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
+   {
+      if(HistoryDealSelect(trans.deal))
+      {
+         ulong dealMagic = HistoryDealGetInteger(trans.deal, DEAL_MAGIC);
+         if(dealMagic == InpMagicNumber)
+         {
+            ENUM_DEAL_ENTRY dealEntry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+            ENUM_DEAL_REASON dealReason = (ENUM_DEAL_REASON)HistoryDealGetInteger(trans.deal, DEAL_REASON);
+
+            if(dealEntry == DEAL_ENTRY_OUT || dealEntry == DEAL_ENTRY_OUT_BY || dealEntry == DEAL_ENTRY_INOUT)
+            {
+               Print("[TRANSACTION DEAL] Deal #", trans.deal, " Position #", trans.position, " Entry=", EnumToString(dealEntry), " Reason=", EnumToString(dealReason));
+
+               // Genuine Take Profit Execution
+               if(dealReason == DEAL_REASON_TP)
+               {
+                  Print("[TRANSACTION TP] Genuine Take Profit deal detected on position #", trans.position, "! Triggering Basket Close...");
+                  CloseAllCyclePositions("Genuine Deal TP Execution (Ticket #" + (string)trans.deal + ")");
+                  return;
+               }
+
+               // Manual Position Closure Detection
+               if(dealReason == DEAL_REASON_CLIENT || dealReason == DEAL_REASON_MOBILE || dealReason == DEAL_REASON_WEB)
+               {
+                  if(!InpAllowManualIntervention)
+                  {
+                     Print("[MANUAL INTERVENTION DETECTED] EA Position #", trans.position, " was manually closed outside EA. Halting EA safely.");
+                     g_state = STATE_ERROR;
+                     PersistState();
+                     return;
+                  }
+                  else
+                  {
+                     Print("[MANUAL INTERVENTION LOG] Position #", trans.position, " manually closed. AllowManualIntervention is TRUE. Syncing stack.");
+                  }
+               }
+
+               // Stop Out Detection
+               if(dealReason == DEAL_REASON_SO)
+               {
+                  Print("[STOP OUT DETECTED] Position #", trans.position, " was closed by Broker Stop Out! Halting EA.");
+                  CloseAllCyclePositions("Broker Stop Out Event");
+                  g_state = STATE_ERROR;
+                  PersistState();
+                  return;
+               }
+            }
+         }
+      }
+   }
+
+   // 2. Sync internal stack state on order additions, deletions, or history additions
    if(trans.type == TRADE_TRANSACTION_ORDER_ADD || 
       trans.type == TRADE_TRANSACTION_ORDER_DELETE ||
       trans.type == TRADE_TRANSACTION_HISTORY_ADD)
    {
-      // Sync state stack on trade transactions
       SyncStackWithBroker();
    }
 }
@@ -294,12 +380,10 @@ void OnTradeTransaction(const MqlTradeTransaction& trans,
 //+------------------------------------------------------------------+
 void ProcessWaitingForReference()
 {
-   // Look for closed reference candle on InpRefTimeframe
    datetime times[];
    ArraySetAsSeries(times, true);
    if(CopyTime(_Symbol, InpRefTimeframe, 0, 10, times) <= 0) return;
 
-   // Check closed bars (index >= 1)
    MqlRates rates[];
    ArraySetAsSeries(rates, true);
    if(CopyRates(_Symbol, InpRefTimeframe, 1, 5, rates) <= 0) return;
@@ -311,38 +395,38 @@ void ProcessWaitingForReference()
 
       if(dt.hour == InpRefHour && dt.min == InpRefMinute)
       {
-         // Verify it's a new reference candle we haven't processed yet
          if(rates[i].time <= g_lastClosedRefTime)
             continue;
 
-         // Check NewCyclePolicy
-         if(g_state == STATE_WAITING_FOR_REFERENCE)
+         g_refCandleTime = rates[i].time;
+         g_refHigh       = NormalizePrice(rates[i].high);
+         g_refLow        = NormalizePrice(rates[i].low);
+         g_rangeDistance = NormalizePrice(g_refHigh - g_refLow);
+
+         if(g_rangeDistance <= 0)
          {
-            g_refCandleTime = rates[i].time;
-            g_refHigh       = NormalizePrice(rates[i].high);
-            g_refLow        = NormalizePrice(rates[i].low);
-            g_rangeDistance = NormalizePrice(g_refHigh - g_refLow);
-
-            if(g_rangeDistance <= 0)
-            {
-               Print("[RHB WARNING] Invalid reference candle range (High == Low). Waiting for next candle.");
-               return;
-            }
-
-            g_cycleID = TimeToString(g_refCandleTime, TIME_DATE|TIME_MINUTES);
-            StringReplace(g_cycleID, ".", "");
-            StringReplace(g_cycleID, ":", "");
-            StringReplace(g_cycleID, " ", "_");
-
-            Print("[REFERENCE] Candle Closed at ", TimeToString(g_refCandleTime), 
-                  " | High=", DoubleToString(g_refHigh, _Digits), 
-                  " | Low=", DoubleToString(g_refLow, _Digits), 
-                  " | Range=", DoubleToString(g_rangeDistance, _Digits));
-
-            g_state = STATE_REFERENCE_LOCKED;
-            UpdateChartVisuals();
+            Print("[RHB WARNING] Invalid reference candle range (High == Low). Waiting for next candle.");
             return;
          }
+
+         g_cycleID = TimeToString(g_refCandleTime, TIME_DATE|TIME_MINUTES);
+         StringReplace(g_cycleID, ".", "");
+         StringReplace(g_cycleID, ":", "");
+         StringReplace(g_cycleID, " ", "_");
+
+         g_cycleStartTime = TimeCurrent();
+         g_firstTrigger   = FIRST_TRIGGER_UNDECIDED;
+         g_maxFloatingDD  = 0.0;
+
+         Print("[REFERENCE] Candle Closed at ", TimeToString(g_refCandleTime), 
+               " | High=", DoubleToString(g_refHigh, _Digits), 
+               " | Low=", DoubleToString(g_refLow, _Digits), 
+               " | Range=", DoubleToString(g_rangeDistance, _Digits));
+
+         g_state = STATE_REFERENCE_LOCKED;
+         PersistState();
+         UpdateChartVisuals();
+         return;
       }
    }
 }
@@ -355,7 +439,6 @@ void ProcessReferenceLocked()
    ResetStack();
    SetupSequencePlan();
 
-   // Place initial Buy Stop #1 and Sell Stop #1
    if(!CheckSpreadFilter()) return;
 
    Print("[INITIAL] Placing Initial Pending Orders #1...");
@@ -366,11 +449,12 @@ void ProcessReferenceLocked()
    if(buyPlaced && sellPlaced)
    {
       g_state = STATE_INITIAL_ORDERS_PLACED;
-      Print("[INITIAL] Both Buy Stop #1 and Sell Stop #1 successfully placed.");
+      PersistState();
+      Print("[INITIAL] Both Buy Stop #1 and Sell Stop #1 placed successfully.");
    }
    else
    {
-      Print("[RHB ERROR] Failed to place both initial orders. Will retry on next tick.");
+      Print("[RHB WARNING] Could not place both initial orders. Will retry on next tick.");
    }
 }
 
@@ -381,66 +465,77 @@ void ProcessInitialOrdersPlaced()
 {
    SyncStackWithBroker();
 
-   // Check if either Entry #1 Buy or Entry #1 Sell has opened
-   ulong openTicket = 0;
-   ENUM_POSITION_TYPE triggeredDir = POSITION_TYPE_BUY;
+   ulong buyPosTicket  = 0;
+   ulong sellPosTicket = 0;
 
-   // Check Buy #1 position
-   if(g_stack[0].positionTicket > 0 && PositionSelectByTicket(g_stack[0].positionTicket))
+   // Check if Buy #1 position exists
+   if(g_stack[0].direction == POSITION_TYPE_BUY && g_stack[0].positionTicket > 0)
+      buyPosTicket = g_stack[0].positionTicket;
+   
+   // Scan broker positions matching sequence #1
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
    {
-      openTicket   = g_stack[0].positionTicket;
-      triggeredDir = g_stack[0].direction;
-   }
-   // Also check if any position matching sequence 1 has opened
-   if(openTicket == 0)
-   {
-      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
       {
-         if(g_posInfo.SelectByIndex(i))
+         int seq = ParseCommentSeqNum(g_posInfo.Comment());
+         if(seq == 1)
          {
-            if(g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
-            {
-               int seqNum = ParseCommentSeqNum(g_posInfo.Comment());
-               if(seqNum == 1)
-               {
-                  openTicket   = g_posInfo.Ticket();
-                  triggeredDir = g_posInfo.PositionType();
-                  break;
-               }
-            }
+            if(g_posInfo.PositionType() == POSITION_TYPE_BUY) buyPosTicket = g_posInfo.Ticket();
+            if(g_posInfo.PositionType() == POSITION_TYPE_SELL) sellPosTicket = g_posInfo.Ticket();
          }
       }
    }
 
-   if(openTicket > 0)
+   // DUAL-TRIGGER ABNORMALITY PROTECTION
+   if(buyPosTicket > 0 && sellPosTicket > 0)
    {
-      Print("[TRIGGER] First Initial Entry #1 Triggered! Position Ticket=", openTicket, " Dir=", EnumToString(triggeredDir));
+      Print("[CRITICAL DUAL TRIGGER] Both initial Buy Stop #1 and Sell Stop #1 executed! Halting EA for safety.");
+      g_firstTrigger = FIRST_TRIGGER_DUAL_ERROR;
+      g_state        = STATE_ERROR;
+      PersistState();
+      return;
+   }
+
+   ulong triggeredPosTicket = 0;
+   ENUM_POSITION_TYPE triggeredDir = POSITION_TYPE_BUY;
+
+   if(buyPosTicket > 0)
+   {
+      triggeredPosTicket = buyPosTicket;
+      triggeredDir       = POSITION_TYPE_BUY;
+   }
+   else if(sellPosTicket > 0)
+   {
+      triggeredPosTicket = sellPosTicket;
+      triggeredDir       = POSITION_TYPE_SELL;
+   }
+
+   if(triggeredPosTicket > 0)
+   {
+      g_firstTrigger = (triggeredDir == POSITION_TYPE_BUY) ? FIRST_TRIGGER_BUY : FIRST_TRIGGER_SELL;
+      Print("[FIRST TRIGGER] Initial Entry #1 Triggered! Direction=", EnumToString(triggeredDir), " Ticket=", triggeredPosTicket);
 
       // Rule 6: Delete ONLY the unused initial opposite pending order!
       ENUM_POSITION_TYPE oppositeDir = (triggeredDir == POSITION_TYPE_BUY) ? POSITION_TYPE_SELL : POSITION_TYPE_BUY;
       
-      // Find and delete initial opposite pending order #1
-      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      for(int o = OrdersTotal() - 1; o >= 0; o--)
       {
-         if(g_orderInfo.SelectByIndex(i))
+         if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
          {
-            if(g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+            int seq = ParseCommentSeqNum(g_orderInfo.Comment());
+            if(seq == 1)
             {
-               int seq = ParseCommentSeqNum(g_orderInfo.Comment());
-               if(seq == 1)
-               {
-                  Print("[INITIAL-CLEANUP] Deleting initial unused pending order #1 ticket=", g_orderInfo.Ticket());
-                  g_trade.OrderDelete(g_orderInfo.Ticket());
-               }
+               Print("[INITIAL-CLEANUP] Deleting initial unused pending order #1 ticket=", g_orderInfo.Ticket());
+               g_trade.OrderDelete(g_orderInfo.Ticket());
             }
          }
       }
 
-      // Mark sequence 1 as OPEN
-      g_stack[0].status = STATUS_OPEN;
-      g_stack[0].positionTicket = openTicket;
+      g_stack[0].status         = STATUS_OPEN;
+      g_stack[0].positionTicket = triggeredPosTicket;
+      g_stack[0].direction      = triggeredDir;
 
-      // Immediately place NEXT pending order #2 on opposite side!
+      // Immediately place NEXT pending order #2 on opposite side
       if(InpMaxEntries >= 2)
       {
          Print("[NEXT] Placing Pending Order #2...");
@@ -448,6 +543,7 @@ void ProcessInitialOrdersPlaced()
       }
 
       g_state = STATE_ENTRY_SEQUENCE;
+      PersistState();
    }
 }
 
@@ -458,7 +554,7 @@ void ProcessEntrySequence()
 {
    SyncStackWithBroker();
 
-   // Check if ANY open position (e.g. 3rd trade, 5th trade) reaches its Take Profit price
+   // Check if ANY open position reaches Take Profit price
    if(InpCloseAllOnAnyTP)
    {
       double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
@@ -470,13 +566,13 @@ void ProcessEntrySequence()
          {
             if(g_stack[i].direction == POSITION_TYPE_BUY && currentBid >= g_stack[i].tpPrice)
             {
-               Print("[TP BASKET CLOSE] BUY Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentBid, _Digits), " >= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL running positions!");
+               Print("[TP BASKET CLOSE] BUY Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentBid, _Digits), " >= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL positions!");
                CloseAllCyclePositions("TP Reached on BUY #" + (string)g_stack[i].sequenceNum);
                return;
             }
             else if(g_stack[i].direction == POSITION_TYPE_SELL && currentAsk <= g_stack[i].tpPrice)
             {
-               Print("[TP BASKET CLOSE] SELL Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentAsk, _Digits), " <= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL running positions!");
+               Print("[TP BASKET CLOSE] SELL Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentAsk, _Digits), " <= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL positions!");
                CloseAllCyclePositions("TP Reached on SELL #" + (string)g_stack[i].sequenceNum);
                return;
             }
@@ -484,8 +580,7 @@ void ProcessEntrySequence()
       }
    }
 
-   // Find highest sequence entry currently OPEN
-   int highestOpenSeq = 0;
+   int highestOpenSeq    = 0;
    int waitingPendingSeq = 0;
 
    for(int i = 0; i < g_stackSize; i++)
@@ -501,32 +596,26 @@ void ProcessEntrySequence()
       }
    }
 
-   // Check if we hit MaxEntries
    if(highestOpenSeq >= InpMaxEntries)
    {
-      Print("[MAX ENTRIES] Entry #", highestOpenSeq, " triggered. Maximum entry reached.");
+      Print("[MAX ENTRIES] Entry #", highestOpenSeq, " triggered. Switching to UNWIND MODE.");
       g_state = STATE_MAX_ENTRY_REACHED;
+      PersistState();
       return;
    }
 
-   // If current pending order triggered, place next pending order WITHOUT deleting anything!
-   // Example: If highest open is #2 and there is no pending order #3, place #3!
    int nextSeqToPlace = highestOpenSeq + 1;
    if(nextSeqToPlace <= InpMaxEntries && waitingPendingSeq != nextSeqToPlace)
    {
-      // Ensure pending order for nextSeqToPlace does not already exist
       bool alreadyPending = false;
       for(int o = OrdersTotal() - 1; o >= 0; o--)
       {
-         if(g_orderInfo.SelectByIndex(o))
+         if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
          {
-            if(g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+            if(ParseCommentSeqNum(g_orderInfo.Comment()) == nextSeqToPlace)
             {
-               if(ParseCommentSeqNum(g_orderInfo.Comment()) == nextSeqToPlace)
-               {
-                  alreadyPending = true;
-                  break;
-               }
+               alreadyPending = true;
+               break;
             }
          }
       }
@@ -535,12 +624,12 @@ void ProcessEntrySequence()
       {
          if(!CheckSpreadFilter()) return;
 
-         // Direction alternates from highest open position
-         ENUM_POSITION_TYPE lastOpenDir = g_stack[highestOpenSeq - 1].direction;
+         ENUM_POSITION_TYPE lastOpenDir    = g_stack[highestOpenSeq - 1].direction;
          ENUM_POSITION_TYPE nextPendingDir = (lastOpenDir == POSITION_TYPE_BUY) ? POSITION_TYPE_SELL : POSITION_TYPE_BUY;
 
          Print("[NEXT] Entry #", highestOpenSeq, " triggered. Placing Next Pending Order #", nextSeqToPlace, " (NO deletion of existing positions)...");
          PlacePendingOrder(nextSeqToPlace, nextPendingDir);
+         PersistState();
       }
    }
 }
@@ -552,7 +641,33 @@ void ProcessUnwindMode()
 {
    SyncStackWithBroker();
 
-   // Find the highest sequence entry that is currently STATUS_OPEN
+   double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double currentAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+
+   // Global TP overrides Unwind
+   if(InpCloseAllOnAnyTP || InpCloseAllOnMaxEntryTP)
+   {
+      for(int i = 0; i < g_stackSize; i++)
+      {
+         if(g_stack[i].status == STATUS_OPEN && g_stack[i].positionTicket > 0 && g_stack[i].tpPrice > 0)
+         {
+            if(g_stack[i].direction == POSITION_TYPE_BUY && currentBid >= g_stack[i].tpPrice)
+            {
+               Print("[MAX ENTRY TP] BUY Entry #", g_stack[i].sequenceNum, " reached TP level during Unwind. Closing ALL positions!");
+               CloseAllCyclePositions("Unwind TP Reached (BUY #" + (string)g_stack[i].sequenceNum + ")");
+               return;
+            }
+            else if(g_stack[i].direction == POSITION_TYPE_SELL && currentAsk <= g_stack[i].tpPrice)
+            {
+               Print("[MAX ENTRY TP] SELL Entry #", g_stack[i].sequenceNum, " reached TP level during Unwind. Closing ALL positions!");
+               CloseAllCyclePositions("Unwind TP Reached (SELL #" + (string)g_stack[i].sequenceNum + ")");
+               return;
+            }
+         }
+      }
+   }
+
+   // Find the highest sequence entry currently OPEN
    int highestOpenIdx = -1;
    for(int i = g_stackSize - 1; i >= 0; i--)
    {
@@ -566,41 +681,15 @@ void ProcessUnwindMode()
       }
    }
 
-   // If no positions remain OPEN, cycle is complete!
    if(highestOpenIdx == -1)
    {
-      Print("[UNWIND] All sequence positions closed. Unwind complete.");
+      Print("[UNWIND COMPLETE] All sequence positions closed. Cycle complete.");
       g_state = STATE_CYCLE_COMPLETE;
+      PersistState();
       return;
    }
 
-   // Boundary check for closing highest remaining open position
    SequenceEntry highestEntry = g_stack[highestOpenIdx];
-   double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double currentAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-
-   // Check if 10th entry (or any open position) reaches its Take Profit price
-   if(InpCloseAllOnMaxEntryTP)
-   {
-      for(int i = 0; i < g_stackSize; i++)
-      {
-         if(g_stack[i].status == STATUS_OPEN && g_stack[i].positionTicket > 0 && g_stack[i].tpPrice > 0)
-         {
-            if(g_stack[i].direction == POSITION_TYPE_BUY && currentBid >= g_stack[i].tpPrice)
-            {
-               Print("[MAX ENTRY TP] BUY Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentBid, _Digits), " >= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL running positions!");
-               CloseAllCyclePositions("Max Entry TP Reached (BUY #" + (string)g_stack[i].sequenceNum + ")");
-               return;
-            }
-            else if(g_stack[i].direction == POSITION_TYPE_SELL && currentAsk <= g_stack[i].tpPrice)
-            {
-               Print("[MAX ENTRY TP] SELL Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentAsk, _Digits), " <= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL running positions!");
-               CloseAllCyclePositions("Max Entry TP Reached (SELL #" + (string)g_stack[i].sequenceNum + ")");
-               return;
-            }
-         }
-      }
-   }
 
    // Closing a SELL uses Ask price (reaches ReferenceHigh)
    if(highestEntry.direction == POSITION_TYPE_SELL)
@@ -614,7 +703,8 @@ void ProcessUnwindMode()
          {
             g_stack[highestOpenIdx].status = STATUS_CLOSED_UNWIND;
             g_stack[highestOpenIdx].positionTicket = 0;
-            Print("[UNWIND] Position SELL #", highestEntry.sequenceNum, " successfully closed.");
+            Print("[UNWIND SUCCESS] Position SELL #", highestEntry.sequenceNum, " closed.");
+            PersistState();
          }
       }
    }
@@ -630,7 +720,8 @@ void ProcessUnwindMode()
          {
             g_stack[highestOpenIdx].status = STATUS_CLOSED_UNWIND;
             g_stack[highestOpenIdx].positionTicket = 0;
-            Print("[UNWIND] Position BUY #", highestEntry.sequenceNum, " successfully closed.");
+            Print("[UNWIND SUCCESS] Position BUY #", highestEntry.sequenceNum, " closed.");
+            PersistState();
          }
       }
    }
@@ -643,25 +734,15 @@ void ProcessCycleComplete()
 {
    g_lastClosedRefTime = g_refCandleTime;
 
-   if(InpNewCyclePolicy == POLICY_WAIT_FOR_PREVIOUS)
-   {
-      Print("[CYCLE COMPLETE] Cycle ", g_cycleID, " finished. Waiting for next reference candle.");
-      g_state = STATE_WAITING_FOR_REFERENCE;
-      g_cycleID = "";
-      ResetStack();
-   }
-   else if(InpNewCyclePolicy == POLICY_FORCE_CLOSE_PREVIOUS)
-   {
-      g_state = STATE_WAITING_FOR_REFERENCE;
-      g_cycleID = "";
-      ResetStack();
-   }
-   else if(InpNewCyclePolicy == POLICY_ALLOW_MULTIPLE)
-   {
-      g_state = STATE_WAITING_FOR_REFERENCE;
-      g_cycleID = "";
-      ResetStack();
-   }
+   Print("[CYCLE COMPLETE TELEMETRY]");
+   Print(" Cycle ID            : ", g_cycleID);
+   Print(" Cycle Duration      : ", (TimeCurrent() - g_cycleStartTime), " seconds");
+   Print(" Max Floating DD     : ", DoubleToString(g_maxFloatingDD, 2));
+
+   ClearPersistentState();
+   g_state   = STATE_WAITING_FOR_REFERENCE;
+   g_cycleID = "";
+   ResetStack();
 }
 
 //+------------------------------------------------------------------+
@@ -678,7 +759,6 @@ void SetupSequencePlan()
       g_stack[i].lot            = GetConfiguredLot(i + 1);
       g_stack[i].entryPrice     = (currentDir == POSITION_TYPE_BUY) ? g_refHigh : g_refLow;
       
-      // TP Calculation: BuyTP = Entry + Range*RR | SellTP = Entry - Range*RR
       if(currentDir == POSITION_TYPE_BUY)
          g_stack[i].tpPrice     = NormalizePrice(g_stack[i].entryPrice + (g_rangeDistance * InpRewardRatio));
       else
@@ -689,13 +769,12 @@ void SetupSequencePlan()
       g_stack[i].status         = STATUS_NONE;
       g_stack[i].refCandleTime  = g_refCandleTime;
 
-      // Alternate direction for next entry
       currentDir = (currentDir == POSITION_TYPE_BUY) ? POSITION_TYPE_SELL : POSITION_TYPE_BUY;
    }
 }
 
 //+------------------------------------------------------------------+
-//| HELPER: Place Pending Order                                      |
+//| HELPER: Place Pending Order (Exact Strategy Price Validation)    |
 //+------------------------------------------------------------------+
 bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
 {
@@ -712,23 +791,20 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
    ENUM_ORDER_TYPE orderType = (dir == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP;
    string comment            = BuildOrderComment(seqNum, dir);
 
-   // Verify current market distance to avoid INVALID_STOPS error
+   // Pre-Order Execution Validation: Check Stops Level distance without altering g_refHigh/g_refLow
    double currentAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    long stopsLevel   = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    double minDistance = stopsLevel * _Point;
 
-   if(dir == POSITION_TYPE_BUY && price <= currentAsk + minDistance)
+   if((dir == POSITION_TYPE_BUY && price <= currentAsk + minDistance) ||
+      (dir == POSITION_TYPE_SELL && price >= currentBid - minDistance))
    {
-      // If price has already passed boundary, adjust or execute
-      price = NormalizePrice(currentAsk + minDistance + _Point);
-   }
-   else if(dir == POSITION_TYPE_SELL && price >= currentBid - minDistance)
-   {
-      price = NormalizePrice(currentBid - minDistance - _Point);
+      Print("[ORDER WAITING] Price is within broker stops level (", stopsLevel, " points). Waiting for market price to retreat before placing order #", seqNum);
+      return false;
    }
 
-   Print("[ORDER] Placing ", EnumToString(orderType), " #", seqNum, " Lot=", lot, " Price=", price, " TP=", tp, " SL=0 (Comment=", comment, ")");
+   Print("[ORDER REQUEST] Placing ", EnumToString(orderType), " #", seqNum, " Lot=", lot, " Price=", price, " TP=", tp, " SL=0 (Comment=", comment, ")");
 
    if(g_trade.OrderOpen(_Symbol, orderType, lot, 0.0, price, sl, tp, ORDER_TIME_GTC, 0, comment))
    {
@@ -741,11 +817,12 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
       g_stack[idx].tpPrice       = tp;
 
       Print("[ORDER SUCCESS] Pending order #", seqNum, " placed successfully. Ticket=", orderTicket);
+      PersistState();
       return true;
    }
    else
    {
-      Print("[ORDER FAILED] Error placing pending order #", seqNum, ". Code=", g_trade.ResultRetcode(), " Desc=", g_trade.ResultRetcodeDescription());
+      Print("[ORDER ERROR] Broker rejected order #", seqNum, ". Code=", g_trade.ResultRetcode(), " Desc=", g_trade.ResultRetcodeDescription());
       return false;
    }
 }
@@ -755,22 +832,31 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
 //+------------------------------------------------------------------+
 void SyncStackWithBroker()
 {
-   // 1. Mark missing tickets
    for(int i = 0; i < g_stackSize; i++)
    {
       if(g_stack[i].status == STATUS_PENDING && g_stack[i].pendingTicket > 0)
       {
          if(!OrderSelect(g_stack[i].pendingTicket))
          {
-            // Pending order ticket no longer exists in pending orders list
-            // Check if it converted into an open position
             ulong posTicket = FindPositionBySeqNum(g_stack[i].sequenceNum);
             if(posTicket > 0)
             {
                g_stack[i].status = STATUS_OPEN;
                g_stack[i].positionTicket = posTicket;
                g_stack[i].pendingTicket = 0;
-               Print("[SYNC] Pending Order #", g_stack[i].sequenceNum, " converted to Open Position Ticket=", posTicket);
+
+               // Calculate actual TP attached to open position based on actual entry price
+               if(PositionSelectByTicket(posTicket))
+               {
+                  double actualEntry = g_posInfo.PriceOpen();
+                  g_stack[i].entryPrice = actualEntry;
+                  if(g_stack[i].direction == POSITION_TYPE_BUY)
+                     g_stack[i].tpPrice = NormalizePrice(actualEntry + (g_rangeDistance * InpRewardRatio));
+                  else
+                     g_stack[i].tpPrice = NormalizePrice(actualEntry - (g_rangeDistance * InpRewardRatio));
+               }
+
+               Print("[SYNC] Pending Order #", g_stack[i].sequenceNum, " converted to Open Position Ticket=", posTicket, " Entry=", g_stack[i].entryPrice);
             }
             else
             {
@@ -783,15 +869,13 @@ void SyncStackWithBroker()
       {
          if(!PositionSelectByTicket(g_stack[i].positionTicket))
          {
-            // Position closed by TP or manual
             g_stack[i].status = STATUS_CLOSED_TP;
-            Print("[SYNC] Position #", g_stack[i].sequenceNum, " ticket=", g_stack[i].positionTicket, " closed (TP or broker execution).");
+            Print("[SYNC] Position #", g_stack[i].sequenceNum, " ticket=", g_stack[i].positionTicket, " closed.");
             g_stack[i].positionTicket = 0;
 
-            // If TP hit close-all is enabled, close all remaining running positions immediately!
             if(InpCloseAllOnAnyTP || (InpCloseAllOnMaxEntryTP && (g_state == STATE_MAX_ENTRY_REACHED || g_state == STATE_UNWIND_MODE || g_stack[i].sequenceNum >= InpMaxEntries)))
             {
-               Print("[SYNC TP BASKET CLOSE] Entry #", g_stack[i].sequenceNum, " closed by TP. Closing ALL remaining running positions and deleting pending orders!");
+               Print("[SYNC TP BASKET CLOSE] Entry #", g_stack[i].sequenceNum, " closed by TP. Closing ALL remaining running positions!");
                CloseAllCyclePositions("TP hit on Entry #" + (string)g_stack[i].sequenceNum);
                return;
             }
@@ -799,42 +883,37 @@ void SyncStackWithBroker()
       }
    }
 
-   // 2. Scan open positions on symbol with MagicNumber
+   // Scan open positions
    for(int p = PositionsTotal() - 1; p >= 0; p--)
    {
-      if(g_posInfo.SelectByIndex(p))
+      if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
       {
-         if(g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
+         int seqNum = ParseCommentSeqNum(g_posInfo.Comment());
+         if(seqNum >= 1 && seqNum <= g_stackSize)
          {
-            int seqNum = ParseCommentSeqNum(g_posInfo.Comment());
-            if(seqNum >= 1 && seqNum <= g_stackSize)
-            {
-               int idx = seqNum - 1;
-               g_stack[idx].positionTicket = g_posInfo.Ticket();
-               g_stack[idx].status         = STATUS_OPEN;
-               g_stack[idx].direction      = g_posInfo.PositionType();
-               g_stack[idx].lot            = g_posInfo.Volume();
-            }
+            int idx = seqNum - 1;
+            g_stack[idx].positionTicket = g_posInfo.Ticket();
+            g_stack[idx].status         = STATUS_OPEN;
+            g_stack[idx].direction      = g_posInfo.PositionType();
+            g_stack[idx].lot            = g_posInfo.Volume();
+            g_stack[idx].entryPrice     = g_posInfo.PriceOpen();
          }
       }
    }
 
-   // 3. Scan pending orders on symbol with MagicNumber
+   // Scan pending orders
    for(int o = OrdersTotal() - 1; o >= 0; o--)
    {
-      if(g_orderInfo.SelectByIndex(o))
+      if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
       {
-         if(g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+         int seqNum = ParseCommentSeqNum(g_orderInfo.Comment());
+         if(seqNum >= 1 && seqNum <= g_stackSize)
          {
-            int seqNum = ParseCommentSeqNum(g_orderInfo.Comment());
-            if(seqNum >= 1 && seqNum <= g_stackSize)
+            int idx = seqNum - 1;
+            if(g_stack[idx].status != STATUS_OPEN)
             {
-               int idx = seqNum - 1;
-               if(g_stack[idx].status != STATUS_OPEN)
-               {
-                  g_stack[idx].pendingTicket = g_orderInfo.Ticket();
-                  g_stack[idx].status        = STATUS_PENDING;
-               }
+               g_stack[idx].pendingTicket = g_orderInfo.Ticket();
+               g_stack[idx].status        = STATUS_PENDING;
             }
          }
       }
@@ -846,67 +925,100 @@ void SyncStackWithBroker()
 //+------------------------------------------------------------------+
 bool RecoverState()
 {
+   // Read persistent global terminal variables
+   string keyRefTime = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefTime";
+   string keyRefHigh = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefHigh";
+   string keyRefLow  = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefLow";
+   string keyState   = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_State";
+   string keyTrigger = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_FirstTrigger";
+
+   bool gvFound = GlobalVariableCheck(keyRefTime);
+
+   if(gvFound)
+   {
+      g_refCandleTime = (datetime)GlobalVariableGet(keyRefTime);
+      g_refHigh       = GlobalVariableGet(keyRefHigh);
+      g_refLow        = GlobalVariableGet(keyRefLow);
+      g_rangeDistance = NormalizePrice(g_refHigh - g_refLow);
+      g_state         = (ENUM_EA_STATE)(int)GlobalVariableGet(keyState);
+      g_firstTrigger  = (ENUM_FIRST_TRIGGER)(int)GlobalVariableGet(keyTrigger);
+
+      g_cycleID = TimeToString(g_refCandleTime, TIME_DATE|TIME_MINUTES);
+      StringReplace(g_cycleID, ".", "");
+      StringReplace(g_cycleID, ":", "");
+      StringReplace(g_cycleID, " ", "_");
+   }
+
    SyncStackWithBroker();
 
    int openCount = 0;
    int pendingCount = 0;
    int highestSeq = 0;
-   string detectedCycleID = "";
 
-   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   for(int i = 0; i < g_stackSize; i++)
    {
-      if(g_posInfo.SelectByIndex(p))
-      {
-         if(g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
-         {
-            openCount++;
-            int seq = ParseCommentSeqNum(g_posInfo.Comment());
-            if(seq > highestSeq) highestSeq = seq;
-            if(detectedCycleID == "") detectedCycleID = ParseCommentCycleID(g_posInfo.Comment());
-         }
-      }
+      if(g_stack[i].status == STATUS_OPEN) openCount++;
+      if(g_stack[i].status == STATUS_PENDING) pendingCount++;
+      if((g_stack[i].status == STATUS_OPEN || g_stack[i].status == STATUS_PENDING) && g_stack[i].sequenceNum > highestSeq)
+         highestSeq = g_stack[i].sequenceNum;
    }
 
-   for(int o = OrdersTotal() - 1; o >= 0; o--)
+   if(openCount == 0 && pendingCount == 0 && !gvFound)
+      return false;
+
+   if(!gvFound)
    {
-      if(g_orderInfo.SelectByIndex(o))
-      {
-         if(g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
-         {
-            pendingCount++;
-            int seq = ParseCommentSeqNum(g_orderInfo.Comment());
-            if(seq > highestSeq) highestSeq = seq;
-            if(detectedCycleID == "") detectedCycleID = ParseCommentCycleID(g_orderInfo.Comment());
-         }
-      }
+      ReconstructRefHighLow();
+      g_cycleID = "RECOVERED";
    }
-
-   if(openCount == 0 && pendingCount == 0)
-      return false; // No active cycle to recover
-
-   g_cycleID = (detectedCycleID != "") ? detectedCycleID : "RECOVERED";
-
-   // Recover reference High/Low from open positions or chart
-   ReconstructRefHighLow();
 
    if(highestSeq >= InpMaxEntries && pendingCount == 0)
-   {
       g_state = STATE_UNWIND_MODE;
-   }
    else if(openCount > 0)
-   {
       g_state = STATE_ENTRY_SEQUENCE;
-   }
    else if(pendingCount > 0)
-   {
       g_state = STATE_INITIAL_ORDERS_PLACED;
-   }
 
    return true;
 }
 
 //+------------------------------------------------------------------+
-//| HELPER: Reconstruct Reference High & Low from positions          |
+//| HELPER: Terminal Persistent Storage                              |
+//+------------------------------------------------------------------+
+void PersistState()
+{
+   if(g_refCandleTime <= 0) return;
+
+   string keyRefTime = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefTime";
+   string keyRefHigh = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefHigh";
+   string keyRefLow  = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefLow";
+   string keyState   = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_State";
+   string keyTrigger = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_FirstTrigger";
+
+   GlobalVariableSet(keyRefTime, (double)g_refCandleTime);
+   GlobalVariableSet(keyRefHigh, g_refHigh);
+   GlobalVariableSet(keyRefLow, g_refLow);
+   GlobalVariableSet(keyState, (double)g_state);
+   GlobalVariableSet(keyTrigger, (double)g_firstTrigger);
+}
+
+void ClearPersistentState()
+{
+   string keyRefTime = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefTime";
+   string keyRefHigh = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefHigh";
+   string keyRefLow  = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_RefLow";
+   string keyState   = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_State";
+   string keyTrigger = GV_PREFIX + (string)InpMagicNumber + "_" + _Symbol + "_FirstTrigger";
+
+   GlobalVariableDel(keyRefTime);
+   GlobalVariableDel(keyRefHigh);
+   GlobalVariableDel(keyRefLow);
+   GlobalVariableDel(keyState);
+   GlobalVariableDel(keyTrigger);
+}
+
+//+------------------------------------------------------------------+
+//| HELPER: Reconstruct Reference High & Low                         |
 //+------------------------------------------------------------------+
 void ReconstructRefHighLow()
 {
@@ -935,13 +1047,10 @@ ulong FindPositionBySeqNum(int seqNum)
 {
    for(int p = PositionsTotal() - 1; p >= 0; p--)
    {
-      if(g_posInfo.SelectByIndex(p))
+      if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
       {
-         if(g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
-         {
-            if(ParseCommentSeqNum(g_posInfo.Comment()) == seqNum)
-               return g_posInfo.Ticket();
-         }
+         if(ParseCommentSeqNum(g_posInfo.Comment()) == seqNum)
+            return g_posInfo.Ticket();
       }
    }
    return 0;
@@ -971,7 +1080,7 @@ double GetConfiguredLot(int seqNum)
 }
 
 //+------------------------------------------------------------------+
-//| HELPER: Normalize Lot Size according to Broker Limits             |
+//| HELPER: Volume Step Precision Normalization                      |
 //+------------------------------------------------------------------+
 double NormalizeVolume(double lot)
 {
@@ -980,12 +1089,36 @@ double NormalizeVolume(double lot)
    double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
 
    if(stepLot > 0)
+   {
+      int digits = (int)MathRound(-MathLog10(stepLot));
+      if(digits < 0) digits = 0;
       lot = MathFloor(lot / stepLot + 0.000001) * stepLot;
+      lot = NormalizeDouble(lot, digits);
+   }
 
    if(lot < minLot) lot = minLot;
    if(lot > maxLot) lot = maxLot;
 
-   return NormalizeDouble(lot, 2);
+   return lot;
+}
+
+//+------------------------------------------------------------------+
+//| HELPER: Calculate Total Exposure (Open Lots + Pending Lots)       |
+//+------------------------------------------------------------------+
+double CalculateTotalExposure()
+{
+   double total = 0.0;
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
+         total += g_posInfo.Volume();
+   }
+   for(int o = OrdersTotal() - 1; o >= 0; o--)
+   {
+      if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+         total += g_orderInfo.VolumeInitial();
+   }
+   return total;
 }
 
 //+------------------------------------------------------------------+
@@ -1024,42 +1157,53 @@ bool CheckSafetyLimits()
    double equity  = AccountInfoDouble(ACCOUNT_EQUITY);
    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
 
-   // Max Floating Loss
-   if(InpMaxFloatingLoss > 0.0)
+   if(balance > 0)
+   {
+      double floatingPL = equity - balance;
+      if(floatingPL < g_maxFloatingDD) g_maxFloatingDD = floatingPL;
+   }
+
+   // 1. Max Floating Loss
+   if(InpEnableMaxFloatingLoss && InpMaxFloatingLoss > 0.0)
    {
       double floatingPL = equity - balance;
       if(floatingPL < -MathAbs(InpMaxFloatingLoss))
       {
-         Print("[SAFETY] Max Floating Loss reached! Floating P/L = ", floatingPL, " Limit = ", -InpMaxFloatingLoss);
+         Print("[SAFETY BREACH] Max Floating Loss reached! Floating P/L = ", floatingPL, " Limit = -", InpMaxFloatingLoss);
+         if(InpSafetyAction == SAFETY_CLOSE_ALL_AND_HALT)
+            CloseAllCyclePositions("Safety Breach: Max Floating Loss");
          g_state = STATE_ERROR;
+         PersistState();
          return false;
       }
    }
 
-   // Max Drawdown %
-   if(InpMaxDrawdownPercent > 0.0 && balance > 0)
+   // 2. Max Drawdown %
+   if(InpEnableMaxDrawdown && InpMaxDrawdownPercent > 0.0 && balance > 0)
    {
       double drawdownPct = ((balance - equity) / balance) * 100.0;
       if(drawdownPct >= InpMaxDrawdownPercent)
       {
-         Print("[SAFETY] Max Drawdown % reached! Drawdown = ", DoubleToString(drawdownPct, 2), "% Limit = ", InpMaxDrawdownPercent, "%");
+         Print("[SAFETY BREACH] Max Drawdown % reached! Drawdown = ", DoubleToString(drawdownPct, 2), "% Limit = ", InpMaxDrawdownPercent, "%");
+         if(InpSafetyAction == SAFETY_CLOSE_ALL_AND_HALT)
+            CloseAllCyclePositions("Safety Breach: Max Drawdown %");
          g_state = STATE_ERROR;
+         PersistState();
          return false;
       }
    }
 
-   // Max Total Lots
-   if(InpMaxTotalLots > 0.0)
+   // 3. Max Total Exposure (Open + Pending Lots)
+   if(InpEnableMaxTotalLots && InpMaxTotalLots > 0.0)
    {
-      double totalLots = 0.0;
-      for(int p = PositionsTotal() - 1; p >= 0; p--)
+      double totalExposure = CalculateTotalExposure();
+      if(totalExposure >= InpMaxTotalLots)
       {
-         if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
-            totalLots += g_posInfo.Volume();
-      }
-      if(totalLots >= InpMaxTotalLots)
-      {
-         Print("[SAFETY] Max Total Open Lots reached! Total Lots = ", totalLots, " Limit = ", InpMaxTotalLots);
+         Print("[SAFETY BREACH] Max Total Exposure reached! Exposure = ", totalExposure, " Limit = ", InpMaxTotalLots);
+         if(InpSafetyAction == SAFETY_CLOSE_ALL_AND_HALT)
+            CloseAllCyclePositions("Safety Breach: Max Total Exposure");
+         g_state = STATE_ERROR;
+         PersistState();
          return false;
       }
    }
@@ -1073,15 +1217,18 @@ bool CheckSafetyLimits()
 string BuildOrderComment(int seqNum, ENUM_POSITION_TYPE dir)
 {
    string dirStr = (dir == POSITION_TYPE_BUY) ? "BUY" : "SELL";
-   return StringFormat("RHB|%s|%d|%s", g_cycleID, seqNum, dirStr);
+   return StringFormat("RHB|%s|SEQ|%02d|%s", g_cycleID, seqNum, dirStr);
 }
 
 int ParseCommentSeqNum(string comment)
 {
-   // Format: RHB|<CycleID>|<SeqNum>|<Dir>
    string parts[];
    int count = StringSplit(comment, '|', parts);
-   if(count >= 3 && parts[0] == "RHB")
+   if(count >= 4 && parts[0] == "RHB")
+   {
+      return (int)StringToInteger(parts[3]);
+   }
+   else if(count >= 3 && parts[0] == "RHB")
    {
       return (int)StringToInteger(parts[2]);
    }
@@ -1155,7 +1302,9 @@ void UpdateChartVisuals()
 void UpdateChartDashboard()
 {
    int openPositions = 0;
-   double totalLots  = 0.0;
+   int pendingOrders = 0;
+   double openLots   = 0.0;
+   double pendingLots= 0.0;
    double floatingPL = 0.0;
    int currentSeqNum = 0;
 
@@ -1164,10 +1313,19 @@ void UpdateChartDashboard()
       if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
       {
          openPositions++;
-         totalLots  += g_posInfo.Volume();
+         openLots   += g_posInfo.Volume();
          floatingPL += g_posInfo.Profit() + g_posInfo.Swap();
          int seq = ParseCommentSeqNum(g_posInfo.Comment());
          if(seq > currentSeqNum) currentSeqNum = seq;
+      }
+   }
+
+   for(int o = OrdersTotal() - 1; o >= 0; o--)
+   {
+      if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+      {
+         pendingOrders++;
+         pendingLots += g_orderInfo.VolumeInitial();
       }
    }
 
@@ -1181,27 +1339,29 @@ void UpdateChartDashboard()
       case STATE_MAX_ENTRY_REACHED:     modeStr = "MAX ENTRIES REACHED"; break;
       case STATE_UNWIND_MODE:           modeStr = "UNWIND MODE ACTIVE"; break;
       case STATE_CYCLE_COMPLETE:        modeStr = "CYCLE COMPLETE"; break;
-      case STATE_ERROR:                 modeStr = "HALTED (SAFETY ERROR)"; break;
+      case STATE_ERROR:                 modeStr = "HALTED (SAFETY / ERROR)"; break;
    }
 
    string text = "";
    text += "========================================\n";
-   text += "          MT5 RANGE HEDGE BOT\n";
+   text += "          RANGE HEDGE BOT v2.0\n";
    text += "========================================\n";
    text += StringFormat(" Reference Timeframe : %s\n", EnumToString(InpRefTimeframe));
    text += StringFormat(" Reference Time      : %02d:%02d\n", InpRefHour, InpRefMinute);
    text += StringFormat(" Reference High      : %s\n", (g_refHigh > 0) ? DoubleToString(g_refHigh, _Digits) : "N/A");
    text += StringFormat(" Reference Low       : %s\n", (g_refLow > 0) ? DoubleToString(g_refLow, _Digits) : "N/A");
-   text += StringFormat(" Range Distance      : %s points\n", (g_rangeDistance > 0) ? DoubleToString(g_rangeDistance / _Point, 0) : "N/A");
+   text += StringFormat(" Range Distance      : %s pts\n", (g_rangeDistance > 0) ? DoubleToString(g_rangeDistance / _Point, 0) : "N/A");
    text += StringFormat(" Reward Ratio (RR)   : 1:%.1f\n", InpRewardRatio);
    text += StringFormat(" Stop Loss (SL)      : NONE (0.0)\n");
    text += "----------------------------------------\n";
-   text += StringFormat(" Current Cycle ID    : %s\n", (g_cycleID != "") ? g_cycleID : "None");
-   text += StringFormat(" EA Mode             : %s\n", modeStr);
+   text += StringFormat(" Cycle ID            : %s\n", (g_cycleID != "") ? g_cycleID : "None");
+   text += StringFormat(" State               : %s\n", modeStr);
    text += StringFormat(" Active Entry        : #%d / %d\n", currentSeqNum, InpMaxEntries);
-   text += StringFormat(" Open Positions      : %d\n", openPositions);
-   text += StringFormat(" Total Volume (Lots) : %.2f\n", totalLots);
+   text += StringFormat(" Open Positions      : %d (%.2f lots)\n", openPositions, openLots);
+   text += StringFormat(" Pending Orders      : %d (%.2f lots)\n", pendingOrders, pendingLots);
+   text += StringFormat(" Total Exposure      : %.2f lots\n", openLots + pendingLots);
    text += StringFormat(" Floating P/L        : %.2f %s\n", floatingPL, AccountInfoString(ACCOUNT_CURRENCY));
+   text += StringFormat(" Max Floating DD     : %.2f %s\n", g_maxFloatingDD, AccountInfoString(ACCOUNT_CURRENCY));
    text += "========================================";
 
    Comment(text);
@@ -1214,34 +1374,25 @@ void CloseAllCyclePositions(string reason)
 {
    Print("[BASKET CLOSE] Reason: ", reason, " | Closing all open positions & pending orders for cycle ", g_cycleID);
 
-   // 1. Delete all remaining pending orders for this MagicNumber + Symbol
    for(int o = OrdersTotal() - 1; o >= 0; o--)
    {
-      if(g_orderInfo.SelectByIndex(o))
+      if(g_orderInfo.SelectByIndex(o) && g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
       {
-         if(g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
-         {
-            Print("[BASKET CLOSE] Deleting pending order ticket=", g_orderInfo.Ticket());
-            g_trade.OrderDelete(g_orderInfo.Ticket());
-         }
+         Print("[BASKET CLOSE] Deleting pending order ticket=", g_orderInfo.Ticket());
+         g_trade.OrderDelete(g_orderInfo.Ticket());
       }
    }
 
-   // 2. Close all remaining open positions for this MagicNumber + Symbol
    for(int p = PositionsTotal() - 1; p >= 0; p--)
    {
-      if(g_posInfo.SelectByIndex(p))
+      if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
       {
-         if(g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
-         {
-            ulong ticket = g_posInfo.Ticket();
-            Print("[BASKET CLOSE] Closing open position ticket=", ticket);
-            g_trade.PositionClose(ticket);
-         }
+         ulong ticket = g_posInfo.Ticket();
+         Print("[BASKET CLOSE] Closing open position ticket=", ticket);
+         g_trade.PositionClose(ticket);
       }
    }
 
-   // 3. Mark internal stack items as closed
    for(int i = 0; i < g_stackSize; i++)
    {
       if(g_stack[i].status == STATUS_OPEN || g_stack[i].status == STATUS_PENDING)
@@ -1251,6 +1402,7 @@ void CloseAllCyclePositions(string reason)
    }
 
    g_state = STATE_CYCLE_COMPLETE;
+   PersistState();
    Print("[BASKET CLOSE] All positions and orders closed. Cycle ", g_cycleID, " complete.");
 }
 //+------------------------------------------------------------------+
