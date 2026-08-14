@@ -83,8 +83,26 @@ struct SequenceEntry
 //+------------------------------------------------------------------+
 input group "=== Reference Candle Settings ==="
 input ENUM_TIMEFRAMES InpRefTimeframe  = PERIOD_M5;   // Reference Timeframe
-input int             InpRefHour       = 8;           // Reference Hour (0-23)
-input int             InpRefMinute     = 0;           // Reference Minute (0-59)
+
+input group "--- Reference Session 1 ---"
+input bool            InpEnableSession1= true;        // Enable Session 1
+input int             InpRefHour1      = 8;           // Session 1 Hour (0-23)
+input int             InpRefMinute1    = 0;           // Session 1 Minute (0-59)
+
+input group "--- Reference Session 2 ---"
+input bool            InpEnableSession2= true;        // Enable Session 2
+input int             InpRefHour2      = 13;          // Session 2 Hour (0-23)
+input int             InpRefMinute2    = 30;          // Session 2 Minute (0-59)
+
+input group "--- Reference Session 3 ---"
+input bool            InpEnableSession3= false;       // Enable Session 3
+input int             InpRefHour3      = 0;           // Session 3 Hour (0-23)
+input int             InpRefMinute3    = 0;           // Session 3 Minute (0-59)
+
+input group "--- Reference Session 4 ---"
+input bool            InpEnableSession4= false;       // Enable Session 4
+input int             InpRefHour4      = 18;          // Session 4 Hour (0-23)
+input int             InpRefMinute4    = 0;           // Session 4 Minute (0-59)
 
 input group "=== Configurable Lot Sizes (1 - 10) ==="
 input double          InpLot1          = 0.01;        // Lot 1
@@ -393,7 +411,13 @@ void ProcessWaitingForReference()
       MqlDateTime dt;
       TimeToStruct(rates[i].time, dt);
 
-      if(dt.hour == InpRefHour && dt.min == InpRefMinute)
+      bool isRefTime = false;
+      if(InpEnableSession1 && dt.hour == InpRefHour1 && dt.min == InpRefMinute1) isRefTime = true;
+      if(InpEnableSession2 && dt.hour == InpRefHour2 && dt.min == InpRefMinute2) isRefTime = true;
+      if(InpEnableSession3 && dt.hour == InpRefHour3 && dt.min == InpRefMinute3) isRefTime = true;
+      if(InpEnableSession4 && dt.hour == InpRefHour4 && dt.min == InpRefMinute4) isRefTime = true;
+
+      if(isRefTime)
       {
          if(rates[i].time <= g_lastClosedRefTime)
             continue;
@@ -1342,12 +1366,19 @@ void UpdateChartDashboard()
       case STATE_ERROR:                 modeStr = "HALTED (SAFETY / ERROR)"; break;
    }
 
+   string sessionsStr = "";
+   if(InpEnableSession1) sessionsStr += StringFormat("%02d:%02d ", InpRefHour1, InpRefMinute1);
+   if(InpEnableSession2) sessionsStr += StringFormat("%02d:%02d ", InpRefHour2, InpRefMinute2);
+   if(InpEnableSession3) sessionsStr += StringFormat("%02d:%02d ", InpRefHour3, InpRefMinute3);
+   if(InpEnableSession4) sessionsStr += StringFormat("%02d:%02d ", InpRefHour4, InpRefMinute4);
+   if(sessionsStr == "") sessionsStr = "None";
+
    string text = "";
    text += "========================================\n";
    text += "          RANGE HEDGE BOT v2.0\n";
    text += "========================================\n";
    text += StringFormat(" Reference Timeframe : %s\n", EnumToString(InpRefTimeframe));
-   text += StringFormat(" Reference Time      : %02d:%02d\n", InpRefHour, InpRefMinute);
+   text += StringFormat(" Reference Sessions  : %s\n", sessionsStr);
    text += StringFormat(" Reference High      : %s\n", (g_refHigh > 0) ? DoubleToString(g_refHigh, _Digits) : "N/A");
    text += StringFormat(" Reference Low       : %s\n", (g_refLow > 0) ? DoubleToString(g_refLow, _Digits) : "N/A");
    text += StringFormat(" Range Distance      : %s pts\n", (g_rangeDistance > 0) ? DoubleToString(g_rangeDistance / _Point, 0) : "N/A");

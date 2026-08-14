@@ -1,6 +1,6 @@
 # Range Hedge Bot - Agent Workspace Context & Instructions
 
-This repository contains the **MT5 Range Hedge Bot Expert Advisor** (Production Hardened).
+This repository contains the **MT5 Range Hedge Bot Expert Advisor** (Multi-Session Production Hardened).
 
 ## Core Knowledge & Architecture Snapshot
 
@@ -13,7 +13,7 @@ This repository contains the **MT5 Range Hedge Bot Expert Advisor** (Production 
 
 ### 2. Strategy & Production Engineering Fundamentals
 - **Hedging Account Required**: MT5 `ACCOUNT_MARGIN_MODE_RETAIL_HEDGING` mandatory.
-- **Reference Range**: Configurable timeframe, hour, minute. Must be closed before High/Low locking. Range distance locked for entire cycle.
+- **Multi-Session Reference Range**: Supports up to 4 configurable reference session times per day (Session 1: `08:00`, Session 2: `13:30`, Session 3: `00:00`, Session 4: `18:00`). Reference candle must be closed before locking High/Low.
 - **Initial Setup**: Buy Stop #1 @ High (Lot1), Sell Stop #1 @ Low (Lot1). Both SL = 0.
 - **Single Initial Deletion Rule**: Only the unused opposite initial pending order #1 is deleted after the FIRST entry triggers.
 - **Non-Deleting Accumulation**: From Entry #2 onward up to `InpMaxEntries` (default 10), **NO pending orders are deleted** when entries trigger. Positions accumulate.

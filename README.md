@@ -1,17 +1,18 @@
-# MT5 Range Hedge Bot — Production Hardened
+# MT5 Range Hedge Bot — Multi-Session Production Hardened
 
-An Expert Advisor (EA) for MetaTrader 5 implementing an **alternating accumulating hedge range strategy** with automated basket take profit closing, reverse sequence unwind mode, production-grade transaction engine, and persistent state recovery.
+An Expert Advisor (EA) for MetaTrader 5 implementing an **alternating accumulating hedge range strategy** with automated basket take profit closing, multi-session reference times, reverse sequence unwind mode, and persistent state recovery.
 
 ---
 
 ## 📌 Executive Summary — How The Bot Works
 
-Unlike traditional grid EAs that continuously delete and replace pending orders, this EA locks a single reference candle's High and Low levels and uses them for an entire trading cycle.
+Unlike traditional grid EAs that continuously delete and replace pending orders, this EA locks a single reference candle's High and Low levels at user-configured session times (e.g., London Open `08:00`, NY Open `13:30`, Asian Open `00:00`, Custom `18:00`) and uses them for each trading cycle.
 
 ```
        ┌─────────────────────────────────────────────────────────┐
        │              1. WAITING FOR REFERENCE CANDLE            │
-       │   Monitors ReferenceTimeframe at ReferenceHour:Minute    │
+       │   Monitors ReferenceTimeframe at Enabled Sessions       │
+       │   (Session 1: 08:00, Session 2: 13:30, etc.)            │
        └────────────────────────────┬────────────────────────────┘
                                     │ Candle Closes
                                     ▼
@@ -52,21 +53,25 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
                                     ▼
        ┌─────────────────────────────────────────────────────────┐
        │                  6. CYCLE COMPLETE                      │
-       │   Resets stack and clears terminal persistent state     │
-       └────────────────────────────┬────────────────────────────┘
+       │   Resets stack & waits for next reference session time  │
+       └─────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## ⚙️ Core Strategy Rules & Hardened Execution
+## ⚙️ Core Strategy Rules & Multi-Session Execution
 
-### 1. Reference Candle Locking
-- At `InpRefHour:InpRefMinute` on `InpRefTimeframe` (e.g. `08:00` on `M5`), the EA waits for the candle to **completely close**.
-- Records:
+### 1. Multi-Session Reference Candle Locking
+- Monitors up to **4 independent Reference Session Times**:
+  - **Session 1** (e.g. London Open `08:00`)
+  - **Session 2** (e.g. New York Open `13:30`)
+  - **Session 3** (e.g. Asian Open `00:00`)
+  - **Session 4** (e.g. Custom Evening `18:00`)
+- When any enabled reference candle closes, the EA locks:
   $$\text{ReferenceHigh} = \text{Candle High}$$
   $$\text{ReferenceLow} = \text{Candle Low}$$
   $$\text{RangeDistance} = \text{ReferenceHigh} - \text{ReferenceLow}$$
-- Price boundaries and range distance are **locked for the entire trading cycle** and never modified.
+- Price boundaries and range distance remain **locked for the entire trading cycle**.
 
 ### 2. Initial Trigger, Dual-Trigger Protection & Single Deletion
 - Places initial `BUY STOP #1` @ `ReferenceHigh` (Lot 1) and `SELL STOP #1` @ `ReferenceLow` (Lot 1). Both `SL = 0`.
@@ -85,14 +90,9 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
   5. Continues up to `InpMaxEntries` (default 10).
 - Entry #11 is **NEVER** created.
 
-### 4. Reliable Trade-Event Transaction Processing (`OnTradeTransaction`)
-- Inspects `TRADE_TRANSACTION_DEAL_ADD` and `HistoryDealGetInteger(deal, DEAL_REASON)`.
-- **Genuine TP Execution**: Triggers global basket exit when `DEAL_REASON_TP` occurs.
-- **Manual Intervention Detection**: If positions are manually closed outside the EA (`DEAL_REASON_CLIENT`, `DEAL_REASON_MOBILE`, `DEAL_REASON_WEB`) while `InpAllowManualIntervention == false`, logs `[MANUAL INTERVENTION DETECTED]` and halts safely without misinterpreting the close as TP or recreating orders.
-
-### 5. Persistent Terminal State Recovery (`GlobalVariable`)
-- Saves active cycle variables to MT5 Terminal Global Variables (`RHB_<Magic>_<Symbol>_*`): `CycleID`, `RefTime`, `RefHigh`, `RefLow`, `State`, `FirstTrigger`.
-- Survives MT5, VPS, terminal restarts, and internet disconnections.
+### 4. Basket Take Profit Close (`InpCloseAllOnAnyTP = true`)
+- Whenever ANY open position hits its Take Profit level:
+  - The EA **immediately deletes all waiting pending orders** and **closes ALL running positions for that cycle**, locking in net profit and completing the cycle.
 
 ---
 
@@ -101,8 +101,14 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | **InpRefTimeframe** | `ENUM_TIMEFRAMES` | `PERIOD_M5` | Timeframe of reference candle |
-| **InpRefHour** | `int` | `8` | Reference candle hour (0-23) |
-| **InpRefMinute** | `int` | `0` | Reference candle minute (0-59) |
+| **InpEnableSession1** | `bool` | `true` | Enable Session 1 reference time |
+| **InpRefHour1 / Minute1**| `int` | `8 / 0` | Session 1 Time (London Open `08:00`) |
+| **InpEnableSession2** | `bool` | `true` | Enable Session 2 reference time |
+| **InpRefHour2 / Minute2**| `int` | `13 / 30` | Session 2 Time (New York Open `13:30`) |
+| **InpEnableSession3** | `bool` | `false` | Enable Session 3 reference time |
+| **InpRefHour3 / Minute3**| `int` | `0 / 0` | Session 3 Time (Asian Open `00:00`) |
+| **InpEnableSession4** | `bool` | `false` | Enable Session 4 reference time |
+| **InpRefHour4 / Minute4**| `int` | `18 / 0` | Session 4 Time (Custom Evening `18:00`) |
 | **InpLot1 .. InpLot10** | `double` | `0.01 .. 0.24` | Configurable lot sizes for sequence entries 1 to 10 |
 | **InpMaxEntries** | `int` | `10` | Maximum number of sequence entries |
 | **InpRewardRatio** | `double` | `2.0` | Reward ratio (TP = $\text{Entry} \pm \text{RangeDistance} \times \text{RewardRatio}$) |
@@ -119,15 +125,13 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 | **InpMaxDrawdownPercent**| `double` | `0.0` | Max account drawdown threshold (%) |
 | **InpEnableMaxTotalLots** | `bool` | `false` | Enable Max Total Exposure Filter |
 | **InpMaxTotalLots** | `double` | `0.0` | Max total exposure limit (Open + Pending Lots) |
-| **InpSafetyAction** | `ENUM_SAFETY_ACTION` | `SAFETY_CLOSE_ALL_AND_HALT` | Action taken when safety limit breached |
-| **InpAllowManualIntervention** | `bool` | `false` | Allow manual position modification/close |
 
 ---
 
 ## 💻 Project Files
 
-- [RangeHedgeBot.mq5](file:///d:/Trading/Range%20Hedge%20Bot/RangeHedgeBot.mq5) — Production-hardened Expert Advisor source code.
-- [Updates.md](file:///d:/Trading/Range%20Hedge%20Bot/Updates.md) — Complete 46-section production hardening specification.
-- [Task.md](file:///d:/Trading/Range%20Hedge%20Bot/Task.md) — Original functional specification document.
-- [README.md](file:///d:/Trading/Range%20Hedge%20Bot/README.md) — Comprehensive bot operation & architecture summary.
-- [.agents/AGENTS.md](file:///d:/Trading/Range%20Hedge%20Bot/.agents/AGENTS.md) — Agent session rules and context preservation file.
+- [RangeHedgeBot.mq5](file:///d:/Trading/Range%20Hedge%20Bot/RangeHedgeBot.mq5) — Multi-session production-hardened Expert Advisor.
+- [Updates.md](file:///d:/Trading/Range%20Hedge%20Bot/Updates.md) — Production hardening specification.
+- [Task.md](file:///d:/Trading/Range%20Hedge%20Bot/Task.md) — Complete functional specification document.
+- [README.md](file:///d:/Trading/Range%20Hedge%20Bot/README.md) — System summary & user input reference.
+- [.agents/AGENTS.md](file:///d:/Trading/Range%20Hedge%20Bot/.agents/AGENTS.md) — Agent session context file.
