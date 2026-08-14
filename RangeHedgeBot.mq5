@@ -333,18 +333,33 @@ void OnTradeTransaction(const MqlTradeTransaction& trans,
 
             if(dealEntry == DEAL_ENTRY_OUT || dealEntry == DEAL_ENTRY_OUT_BY || dealEntry == DEAL_ENTRY_INOUT)
             {
-               Print("[TRANSACTION DEAL] Deal #", trans.deal, " Position #", trans.position, " Entry=", EnumToString(dealEntry), " Reason=", EnumToString(dealReason));
+               double dealPrice = HistoryDealGetDouble(trans.deal, DEAL_PRICE);
+               Print("[TRANSACTION DEAL] Deal #", trans.deal, " Position #", trans.position, " Price=", dealPrice, " Entry=", EnumToString(dealEntry), " Reason=", EnumToString(dealReason));
+
+               // Check if deal price matches TP of any sequence position
+               bool isTPClose = (dealReason == DEAL_REASON_TP);
+               if(!isTPClose)
+               {
+                  for(int i = 0; i < g_stackSize; i++)
+                  {
+                     if(g_stack[i].tpPrice > 0 && MathAbs(dealPrice - g_stack[i].tpPrice) <= (50 * _Point))
+                     {
+                        isTPClose = true;
+                        break;
+                     }
+                  }
+               }
 
                // Genuine Take Profit Execution
-               if(dealReason == DEAL_REASON_TP)
+               if(isTPClose)
                {
                   Print("[TRANSACTION TP] Genuine Take Profit deal detected on position #", trans.position, "! Triggering Basket Close...");
                   CloseAllCyclePositions("Genuine Deal TP Execution (Ticket #" + (string)trans.deal + ")");
                   return;
                }
 
-               // Manual Position Closure Detection
-               if(dealReason == DEAL_REASON_CLIENT || dealReason == DEAL_REASON_MOBILE || dealReason == DEAL_REASON_WEB)
+               // Manual Position Closure Detection (Only in Live/Demo mode when deal is NOT at TP)
+               if(!MQLInfoInteger(MQL_TESTER) && (dealReason == DEAL_REASON_CLIENT || dealReason == DEAL_REASON_MOBILE || dealReason == DEAL_REASON_WEB))
                {
                   if(!InpAllowManualIntervention)
                   {
