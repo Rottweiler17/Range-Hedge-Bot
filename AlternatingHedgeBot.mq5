@@ -89,6 +89,7 @@ input double          InpLot10         = 0.24;        // Lot 10
 input group "=== Strategy Parameters ==="
 input int                   InpMaxEntries          = 10;                // Max Entries (Default 10)
 input double                InpRewardRatio         = 2.0;               // Reward Ratio (TP = Range * RewardRatio)
+input bool                  InpCloseAllOnAnyTP     = true;              // Close ALL Running Positions whenever ANY trade hits TP (1..10)
 input bool                  InpCloseAllOnMaxEntryTP= true;              // Close All Running Positions when TP is hit after MaxEntries
 input ENUM_INITIAL_DIR      InpInitialDirection    = INITIAL_BUY_FIRST; // Initial Sequence Direction
 input ulong                 InpMagicNumber         = 123456;            // EA Magic Number
@@ -457,6 +458,32 @@ void ProcessEntrySequence()
 {
    SyncStackWithBroker();
 
+   // Check if ANY open position (e.g. 3rd trade, 5th trade) reaches its Take Profit price
+   if(InpCloseAllOnAnyTP)
+   {
+      double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double currentAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+
+      for(int i = 0; i < g_stackSize; i++)
+      {
+         if(g_stack[i].status == STATUS_OPEN && g_stack[i].positionTicket > 0 && g_stack[i].tpPrice > 0)
+         {
+            if(g_stack[i].direction == POSITION_TYPE_BUY && currentBid >= g_stack[i].tpPrice)
+            {
+               Print("[TP BASKET CLOSE] BUY Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentBid, _Digits), " >= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL running positions!");
+               CloseAllCyclePositions("TP Reached on BUY #" + (string)g_stack[i].sequenceNum);
+               return;
+            }
+            else if(g_stack[i].direction == POSITION_TYPE_SELL && currentAsk <= g_stack[i].tpPrice)
+            {
+               Print("[TP BASKET CLOSE] SELL Entry #", g_stack[i].sequenceNum, " reached TP level (", DoubleToString(currentAsk, _Digits), " <= ", DoubleToString(g_stack[i].tpPrice, _Digits), "). Closing ALL running positions!");
+               CloseAllCyclePositions("TP Reached on SELL #" + (string)g_stack[i].sequenceNum);
+               return;
+            }
+         }
+      }
+   }
+
    // Find highest sequence entry currently OPEN
    int highestOpenSeq = 0;
    int waitingPendingSeq = 0;
@@ -761,11 +788,11 @@ void SyncStackWithBroker()
             Print("[SYNC] Position #", g_stack[i].sequenceNum, " ticket=", g_stack[i].positionTicket, " closed (TP or broker execution).");
             g_stack[i].positionTicket = 0;
 
-            // If TP hit after MaxEntries reached, close all remaining running positions
-            if(InpCloseAllOnMaxEntryTP && (g_state == STATE_MAX_ENTRY_REACHED || g_state == STATE_UNWIND_MODE || g_stack[i].sequenceNum >= InpMaxEntries))
+            // If TP hit close-all is enabled, close all remaining running positions immediately!
+            if(InpCloseAllOnAnyTP || (InpCloseAllOnMaxEntryTP && (g_state == STATE_MAX_ENTRY_REACHED || g_state == STATE_UNWIND_MODE || g_stack[i].sequenceNum >= InpMaxEntries)))
             {
-               Print("[SYNC TP BASKET CLOSE] Entry #", g_stack[i].sequenceNum, " closed by TP after MaxEntries. Closing ALL remaining running positions!");
-               CloseAllCyclePositions("TP hit after MaxEntries on Entry #" + (string)g_stack[i].sequenceNum);
+               Print("[SYNC TP BASKET CLOSE] Entry #", g_stack[i].sequenceNum, " closed by TP. Closing ALL remaining running positions and deleting pending orders!");
+               CloseAllCyclePositions("TP hit on Entry #" + (string)g_stack[i].sequenceNum);
                return;
             }
          }

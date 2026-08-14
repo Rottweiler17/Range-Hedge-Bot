@@ -1,6 +1,6 @@
 # MT5 Alternating Hedge Range Bot
 
-An Expert Advisor (EA) for MetaTrader 5 implementing an **alternating accumulating hedge range strategy** with an automated reverse sequence unwind mode and basket close logic.
+An Expert Advisor (EA) for MetaTrader 5 implementing an **alternating accumulating hedge range strategy** with automated basket take profit closing and reverse sequence unwind mode.
 
 ---
 
@@ -34,13 +34,20 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
        │   - From #2 onward: NO PENDING ORDERS DELETED           │
        │   - Accumulates alternating positions up to MaxEntries   │
        └────────────────────────────┬────────────────────────────┘
-                                    │ Entry #10 Triggers
-                                    ▼
-       ┌─────────────────────────────────────────────────────────┐
-       │           5. UNWIND MODE & BASKET TP CLOSE              │
-       │   - If price reaches TP level -> Close ALL positions    │
-       │   - Else -> Close positions in reverse (#10 -> #1)      │
-       └────────────────────────────┬────────────────────────────┘
+                                    │
+               ┌────────────────────┴────────────────────┐
+               │                                         │
+  Any Position Hits TP                      Entry #10 Triggers
+               │                                         │
+               ▼                                         ▼
+ ┌──────────────────────────┐             ┌──────────────────────────┐
+ │ 5A. BASKET TP CLOSE      │             │ 5B. UNWIND MODE          │
+ │ Closes ALL running       │             │ If price oscillates,     │
+ │ positions & deletes      │             │ close positions in       │
+ │ pending orders           │             │ reverse (#10 -> #1)      │
+ └─────────────┬────────────┘             └─────────────┬────────────┘
+               │                                         │
+               └────────────────────┬────────────────────┘
                                     │ All Positions Closed
                                     ▼
        ┌─────────────────────────────────────────────────────────┐
@@ -83,11 +90,16 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 
 ---
 
-### 4. MaxEntry Take Profit Basket Close & Unwind Mode
-Once the 10th entry triggers:
-- **Basket TP Close**: If price moves directly to the Take Profit level of the 10th entry (or any position), the EA **closes all remaining running positions immediately**, locking in profit and ending the cycle.
-- **Unwind Mode**: If price oscillates back and forth instead, price crossing the reference boundaries closes positions one by one in **reverse sequence order** (#10, then #9, #8, #7 ... down to #1).
-- **Never Recreate**: Consumed or closed sequence entries are never recreated within the cycle.
+### 4. Basket Take Profit Close & Unwind Mode
+
+#### 4A. Take Profit Basket Close (`InpCloseAllOnAnyTP = true`)
+- **ANY ENTRY TP**: Whether only 1 trade, 3 trades (e.g., Buy #1, Sell #2, Buy #3), 5 trades, or 10 trades have been placed:
+  - If price moves in either direction and reaches the Take Profit price of **ANY active position**:
+  - The EA **immediately deletes all waiting pending orders** and **closes ALL running open positions for that cycle**, locking in the net profit for the cycle and completing it.
+
+#### 4B. Reverse Sequence Unwind Mode
+- If price oscillates back and forth instead of reaching TP after MaxEntries (10 entries), price crossing the reference boundaries closes positions one by one in **reverse sequence order** (#10, then #9, #8, #7 ... down to #1).
+- Consumed or closed sequence entries are never recreated within the cycle.
 
 ---
 
@@ -101,6 +113,7 @@ Once the 10th entry triggers:
 | **InpLot1 .. InpLot10** | `double` | `0.01 .. 0.24` | Configurable lot sizes for sequence entries 1 to 10 |
 | **InpMaxEntries** | `int` | `10` | Maximum number of sequence entries |
 | **InpRewardRatio** | `double` | `2.0` | Reward ratio (TP = $\text{Entry} \pm \text{RangeDistance} \times \text{RewardRatio}$) |
+| **InpCloseAllOnAnyTP** | `bool` | `true` | Close ALL running positions & pending orders whenever ANY trade hits TP (1..10) |
 | **InpCloseAllOnMaxEntryTP** | `bool` | `true` | Close all running positions when TP is hit after MaxEntries |
 | **InpInitialDirection** | `ENUM_INITIAL_DIR` | `INITIAL_BUY_FIRST` | Initial direction sequence (`BUY_FIRST` or `SELL_FIRST`) |
 | **InpMagicNumber** | `ulong` | `123456` | Magic Number for position/order identification |
@@ -108,9 +121,6 @@ Once the 10th entry triggers:
 | **InpEnableSpreadFilter** | `bool` | `false` | Enable max spread filter |
 | **InpMaxSpreadPoints** | `int` | `30` | Max allowed spread in points |
 | **InpMaxDeviationPoints** | `ulong` | `10` | Max slippage/deviation points |
-| **InpMaxFloatingLoss** | `double` | `0.0` | Max floating loss safety limit ($) |
-| **InpMaxDrawdownPercent**| `double` | `0.0` | Max account drawdown safety limit (%) |
-| **InpMaxTotalLots** | `double` | `0.0` | Max total open volume limit (Lots) |
 
 ---
 
