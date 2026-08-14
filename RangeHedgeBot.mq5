@@ -929,8 +929,8 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
 
    string comment    = BuildOrderComment(seqNum, dir);
 
-   // Instant Market Execution if price has already broken past reference boundary
-   if(dir == POSITION_TYPE_BUY && currentAsk >= price)
+   // Instant Market Execution (STRICTLY FOR INITIAL ENTRY #1 ONLY if price closed past reference boundary)
+   if(seqNum == 1 && dir == POSITION_TYPE_BUY && currentAsk >= price)
    {
       Print("[MARKET EXECUTION] Price (", currentAsk, ") has already broken above Ref High (", price, "). Opening BUY Market #", seqNum);
       if(g_trade.Buy(lot, _Symbol, currentAsk, sl, tp, comment))
@@ -948,7 +948,7 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
       return false;
    }
 
-   if(dir == POSITION_TYPE_SELL && currentBid <= price)
+   if(seqNum == 1 && dir == POSITION_TYPE_SELL && currentBid <= price)
    {
       Print("[MARKET EXECUTION] Price (", currentBid, ") has already broken below Ref Low (", price, "). Opening SELL Market #", seqNum);
       if(g_trade.Sell(lot, _Symbol, currentBid, sl, tp, comment))
