@@ -1179,4 +1179,51 @@ void UpdateChartDashboard()
 
    Comment(text);
 }
+
+//+------------------------------------------------------------------+
+//| HELPER: Close All Open Cycle Positions & Pending Orders          |
+//+------------------------------------------------------------------+
+void CloseAllCyclePositions(string reason)
+{
+   Print("[BASKET CLOSE] Reason: ", reason, " | Closing all open positions & pending orders for cycle ", g_cycleID);
+
+   // 1. Delete all remaining pending orders for this MagicNumber + Symbol
+   for(int o = OrdersTotal() - 1; o >= 0; o--)
+   {
+      if(g_orderInfo.SelectByIndex(o))
+      {
+         if(g_orderInfo.Symbol() == _Symbol && g_orderInfo.Magic() == InpMagicNumber)
+         {
+            Print("[BASKET CLOSE] Deleting pending order ticket=", g_orderInfo.Ticket());
+            g_trade.OrderDelete(g_orderInfo.Ticket());
+         }
+      }
+   }
+
+   // 2. Close all remaining open positions for this MagicNumber + Symbol
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      if(g_posInfo.SelectByIndex(p))
+      {
+         if(g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
+         {
+            ulong ticket = g_posInfo.Ticket();
+            Print("[BASKET CLOSE] Closing open position ticket=", ticket);
+            g_trade.PositionClose(ticket);
+         }
+      }
+   }
+
+   // 3. Mark internal stack items as closed
+   for(int i = 0; i < g_stackSize; i++)
+   {
+      if(g_stack[i].status == STATUS_OPEN || g_stack[i].status == STATUS_PENDING)
+         g_stack[i].status = STATUS_CLOSED_TP;
+      g_stack[i].positionTicket = 0;
+      g_stack[i].pendingTicket  = 0;
+   }
+
+   g_state = STATE_CYCLE_COMPLETE;
+   Print("[BASKET CLOSE] All positions and orders closed. Cycle ", g_cycleID, " complete.");
+}
 //+------------------------------------------------------------------+
