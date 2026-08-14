@@ -1,11 +1,11 @@
 # Range Hedge Bot - Agent Workspace Context & Instructions
 
-This repository contains the **MT5 Alternating Hedge Range Bot Expert Advisor**.
+This repository contains the **MT5 Range Hedge Bot Expert Advisor**.
 
 ## Core Knowledge & Architecture Snapshot
 
 ### 1. File Structure
-- `AlternatingHedgeBot.mq5`: Main MT5 EA source code (single modular file).
+- `RangeHedgeBot.mq5`: Main MT5 EA source code (single modular file).
 - `Task.md`: Complete specification document (50 sections).
 - `README.md`: System overview, user inputs, state machine diagram, and rules.
 - `.agents/AGENTS.md`: Context preservation file for AI agent sessions.

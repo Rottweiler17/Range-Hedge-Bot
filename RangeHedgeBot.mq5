@@ -1,12 +1,12 @@
 //+------------------------------------------------------------------+
-//|                                        AlternatingHedgeBot.mq5   |
+//|                                                RangeHedgeBot.mq5 |
 //|                                  Copyright 2026, Range Hedge Bot |
 //|                                             https://www.mql5.com |
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2026, Range Hedge Bot"
 #property link      "https://www.mql5.com"
 #property version   "1.00"
-#property description "MT5 Alternating Hedge Range Bot - Accumulating Range Hedge EA"
+#property description "MT5 Range Hedge Bot - Accumulating Range Hedge EA"
 
 #include <Trade\Trade.mqh>
 #include <Trade\PositionInfo.mqh>
@@ -1186,7 +1186,7 @@ void UpdateChartDashboard()
 
    string text = "";
    text += "========================================\n";
-   text += "   MT5 ALTERNATING HEDGE RANGE BOT\n";
+   text += "          MT5 RANGE HEDGE BOT\n";
    text += "========================================\n";
    text += StringFormat(" Reference Timeframe : %s\n", EnumToString(InpRefTimeframe));
    text += StringFormat(" Reference Time      : %02d:%02d\n", InpRefHour, InpRefMinute);

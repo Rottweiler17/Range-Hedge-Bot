@@ -1,4 +1,4 @@
-# MT5 Alternating Hedge Range Bot
+# MT5 Range Hedge Bot
 
 An Expert Advisor (EA) for MetaTrader 5 implementing an **alternating accumulating hedge range strategy** with automated basket take profit closing and reverse sequence unwind mode.
 
@@ -137,7 +137,7 @@ Upon MT5/VPS/terminal restart or EA re-attach, `OnInit()` executes `RecoverState
 
 ## 💻 Project Files
 
-- [AlternatingHedgeBot.mq5](file:///d:/Trading/Range%20Hedge%20Bot/AlternatingHedgeBot.mq5) — Main Expert Advisor source code.
+- [RangeHedgeBot.mq5](file:///d:/Trading/Range%20Hedge%20Bot/RangeHedgeBot.mq5) — Main Expert Advisor source code.
 - [Task.md](file:///d:/Trading/Range%20Hedge%20Bot/Task.md) — Original complete functional specification.
 - [README.md](file:///d:/Trading/Range%20Hedge%20Bot/README.md) — Comprehensive bot operation & architecture summary.
 - [.agents/AGENTS.md](file:///d:/Trading/Range%20Hedge%20Bot/.agents/AGENTS.md) — Agent session rules and context preservation file.
