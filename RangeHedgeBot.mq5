@@ -456,25 +456,29 @@ void ProcessWaitingForReference()
 //+------------------------------------------------------------------+
 void ProcessReferenceLocked()
 {
-   ResetStack();
-   SetupSequencePlan();
-
    if(!CheckSpreadFilter()) return;
 
-   Print("[INITIAL] Placing Initial Pending Orders #1...");
+   // Only initialize sequence plan if not already setup
+   if(g_stack[0].status == STATUS_NONE)
+   {
+      ResetStack();
+      SetupSequencePlan();
+   }
 
-   bool buyPlaced  = PlacePendingOrder(1, POSITION_TYPE_BUY);
-   bool sellPlaced = PlacePendingOrder(1, POSITION_TYPE_SELL);
+   Print("[INITIAL] Placing Initial Orders #1...");
+
+   bool buyPlaced  = (g_stack[0].status == STATUS_PENDING || g_stack[0].status == STATUS_OPEN) ? true : PlacePendingOrder(1, POSITION_TYPE_BUY);
+   bool sellPlaced = (g_stack[0].status == STATUS_PENDING || g_stack[0].status == STATUS_OPEN) ? true : PlacePendingOrder(1, POSITION_TYPE_SELL);
 
    if(buyPlaced && sellPlaced)
    {
       g_state = STATE_INITIAL_ORDERS_PLACED;
       PersistState();
-      Print("[INITIAL] Both Buy Stop #1 and Sell Stop #1 placed successfully.");
+      Print("[INITIAL] Both Buy #1 and Sell #1 orders placed/active successfully.");
    }
    else
    {
-      Print("[RHB WARNING] Could not place both initial orders. Will retry on next tick.");
+      Print("[RHB WARNING] Retrying initial order placement on next tick...");
    }
 }
 
@@ -832,21 +836,58 @@ bool PlacePendingOrder(int seqNum, ENUM_POSITION_TYPE dir)
                       NormalizePrice(price - (g_rangeDistance * InpRewardRatio));
    double sl        = 0.0; // STRICT RULE: NO STOP LOSS
 
-   ENUM_ORDER_TYPE orderType = (dir == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP;
-   string comment            = BuildOrderComment(seqNum, dir);
-
-   // Pre-Order Execution Validation: Check Stops Level distance without altering g_refHigh/g_refLow
    double currentAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    long stopsLevel   = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    double minDistance = stopsLevel * _Point;
 
-   if((dir == POSITION_TYPE_BUY && price <= currentAsk + minDistance) ||
-      (dir == POSITION_TYPE_SELL && price >= currentBid - minDistance))
+   string comment    = BuildOrderComment(seqNum, dir);
+
+   // Instant Market Execution if price has already broken past reference boundary
+   if(dir == POSITION_TYPE_BUY && currentAsk >= price)
    {
-      Print("[ORDER WAITING] Price is within broker stops level (", stopsLevel, " points). Waiting for market price to retreat before placing order #", seqNum);
+      Print("[MARKET EXECUTION] Price (", currentAsk, ") has already broken above Ref High (", price, "). Opening BUY Market #", seqNum);
+      if(g_trade.Buy(lot, _Symbol, currentAsk, sl, tp, comment))
+      {
+         ulong posTicket = g_trade.ResultOrder();
+         g_stack[idx].positionTicket = posTicket;
+         g_stack[idx].status         = STATUS_OPEN;
+         g_stack[idx].direction      = dir;
+         g_stack[idx].lot            = lot;
+         g_stack[idx].entryPrice     = currentAsk;
+         g_stack[idx].tpPrice        = NormalizePrice(currentAsk + (g_rangeDistance * InpRewardRatio));
+         PersistState();
+         return true;
+      }
       return false;
    }
+
+   if(dir == POSITION_TYPE_SELL && currentBid <= price)
+   {
+      Print("[MARKET EXECUTION] Price (", currentBid, ") has already broken below Ref Low (", price, "). Opening SELL Market #", seqNum);
+      if(g_trade.Sell(lot, _Symbol, currentBid, sl, tp, comment))
+      {
+         ulong posTicket = g_trade.ResultOrder();
+         g_stack[idx].positionTicket = posTicket;
+         g_stack[idx].status         = STATUS_OPEN;
+         g_stack[idx].direction      = dir;
+         g_stack[idx].lot            = lot;
+         g_stack[idx].entryPrice     = currentBid;
+         g_stack[idx].tpPrice        = NormalizePrice(currentBid - (g_rangeDistance * InpRewardRatio));
+         PersistState();
+         return true;
+      }
+      return false;
+   }
+
+   // Adjust valid order price if within broker stops level distance
+   ENUM_ORDER_TYPE orderType = (dir == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP;
+   double validPrice = price;
+
+   if(dir == POSITION_TYPE_BUY && validPrice <= currentAsk + minDistance)
+      validPrice = NormalizePrice(currentAsk + minDistance + (2 * _Point));
+   else if(dir == POSITION_TYPE_SELL && validPrice >= currentBid - minDistance)
+      validPrice = NormalizePrice(currentBid - minDistance - (2 * _Point));
 
    Print("[ORDER REQUEST] Placing ", EnumToString(orderType), " #", seqNum, " Lot=", lot, " Price=", price, " TP=", tp, " SL=0 (Comment=", comment, ")");
 
