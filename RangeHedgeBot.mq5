@@ -463,18 +463,69 @@ void ProcessReferenceLocked()
    {
       ResetStack();
       SetupSequencePlan();
+      g_initialBuyTicket  = 0;
+      g_initialSellTicket = 0;
    }
 
-   Print("[INITIAL] Placing Initial Orders #1...");
+   Print("[INITIAL] Placing Initial Orders #1 (Buy Stop @ High & Sell Stop @ Low)...");
 
-   bool buyPlaced  = (g_stack[0].status == STATUS_PENDING || g_stack[0].status == STATUS_OPEN) ? true : PlacePendingOrder(1, POSITION_TYPE_BUY);
-   bool sellPlaced = (g_stack[0].status == STATUS_PENDING || g_stack[0].status == STATUS_OPEN) ? true : PlacePendingOrder(1, POSITION_TYPE_SELL);
+   // 1. Place / verify Initial Buy Stop #1 @ RefHigh
+   bool buyPlaced = (g_initialBuyTicket > 0 || (g_stack[0].status == STATUS_OPEN && g_stack[0].direction == POSITION_TYPE_BUY));
+   if(!buyPlaced)
+   {
+      buyPlaced = PlacePendingOrder(1, POSITION_TYPE_BUY);
+      if(buyPlaced && g_stack[0].pendingTicket > 0)
+         g_initialBuyTicket = g_stack[0].pendingTicket;
+      else if(buyPlaced && g_stack[0].positionTicket > 0)
+         g_initialBuyTicket = g_stack[0].positionTicket;
+   }
+
+   // 2. Place / verify Initial Sell Stop #1 @ RefLow
+   bool sellPlaced = (g_initialSellTicket > 0 || (g_stack[0].status == STATUS_OPEN && g_stack[0].direction == POSITION_TYPE_SELL));
+   if(!sellPlaced)
+   {
+      double lot = GetConfiguredLot(1);
+      double price = g_refLow;
+      double tp = NormalizePrice(price - (g_rangeDistance * InpRewardRatio));
+      string comment = BuildOrderComment(1, POSITION_TYPE_SELL);
+
+      double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      long stopsLevel   = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+      double minDistance = stopsLevel * _Point;
+
+      if(currentBid <= price)
+      {
+         Print("[MARKET EXECUTION] Price (", currentBid, ") has broken below Ref Low (", price, "). Opening SELL Market #1");
+         if(g_trade.Sell(lot, _Symbol, currentBid, 0.0, tp, comment))
+         {
+            g_initialSellTicket = g_trade.ResultOrder();
+            sellPlaced = true;
+         }
+      }
+      else
+      {
+         double validPrice = price;
+         if(validPrice >= currentBid - minDistance)
+            validPrice = NormalizePrice(currentBid - minDistance - (2 * _Point));
+
+         if(g_trade.OrderOpen(_Symbol, ORDER_TYPE_SELL_STOP, lot, 0.0, validPrice, 0.0, tp, ORDER_TIME_GTC, 0, comment))
+         {
+            g_initialSellTicket = g_trade.ResultOrder();
+            sellPlaced = true;
+            Print("[ORDER SUCCESS] Initial Sell Stop #1 placed successfully. Ticket=", g_initialSellTicket);
+         }
+         else
+         {
+            Print("[ORDER ERROR] Broker rejected Sell Stop #1. Code=", g_trade.ResultRetcode(), " Desc=", g_trade.ResultRetcodeDescription());
+         }
+      }
+   }
 
    if(buyPlaced && sellPlaced)
    {
       g_state = STATE_INITIAL_ORDERS_PLACED;
       PersistState();
-      Print("[INITIAL] Both Buy #1 and Sell #1 orders placed/active successfully.");
+      Print("[INITIAL] Both Buy Stop #1 and Sell Stop #1 placed successfully.");
    }
    else
    {
