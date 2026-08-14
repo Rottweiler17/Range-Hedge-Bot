@@ -598,6 +598,30 @@ void ProcessEntrySequence()
             }
          }
       }
+
+      // Direct check on open broker positions in case comment was modified
+      for(int p = PositionsTotal() - 1; p >= 0; p--)
+      {
+         if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
+         {
+            double tp = g_posInfo.TakeProfit();
+            if(tp > 0)
+            {
+               if(g_posInfo.PositionType() == POSITION_TYPE_BUY && currentBid >= tp)
+               {
+                  Print("[TP BASKET CLOSE] BUY Position Ticket #", g_posInfo.Ticket(), " reached TP level (", currentBid, " >= ", tp, "). Closing ALL positions!");
+                  CloseAllCyclePositions("TP Reached on BUY Position Ticket #" + (string)g_posInfo.Ticket());
+                  return;
+               }
+               else if(g_posInfo.PositionType() == POSITION_TYPE_SELL && currentAsk <= tp)
+               {
+                  Print("[TP BASKET CLOSE] SELL Position Ticket #", g_posInfo.Ticket(), " reached TP level (", currentAsk, " <= ", tp, "). Closing ALL positions!");
+                  CloseAllCyclePositions("TP Reached on SELL Position Ticket #" + (string)g_posInfo.Ticket());
+                  return;
+               }
+            }
+         }
+      }
    }
 
    int highestOpenSeq    = 0;
@@ -912,6 +936,21 @@ void SyncStackWithBroker()
       if(g_posInfo.SelectByIndex(p) && g_posInfo.Symbol() == _Symbol && g_posInfo.Magic() == InpMagicNumber)
       {
          int seqNum = ParseCommentSeqNum(g_posInfo.Comment());
+         
+         // Fallback matching by lot size if comment was modified by broker/tester
+         if(seqNum <= 0)
+         {
+            double posVol = g_posInfo.Volume();
+            for(int s = 1; s <= g_stackSize; s++)
+            {
+               if(MathAbs(posVol - GetConfiguredLot(s)) < 0.0001)
+               {
+                  seqNum = s;
+                  break;
+               }
+            }
+         }
+
          if(seqNum >= 1 && seqNum <= g_stackSize)
          {
             int idx = seqNum - 1;
@@ -920,6 +959,16 @@ void SyncStackWithBroker()
             g_stack[idx].direction      = g_posInfo.PositionType();
             g_stack[idx].lot            = g_posInfo.Volume();
             g_stack[idx].entryPrice     = g_posInfo.PriceOpen();
+
+            if(g_stack[idx].tpPrice <= 0 && g_posInfo.TakeProfit() > 0)
+               g_stack[idx].tpPrice = g_posInfo.TakeProfit();
+            else if(g_stack[idx].tpPrice <= 0 && g_rangeDistance > 0)
+            {
+               if(g_stack[idx].direction == POSITION_TYPE_BUY)
+                  g_stack[idx].tpPrice = NormalizePrice(g_stack[idx].entryPrice + (g_rangeDistance * InpRewardRatio));
+               else
+                  g_stack[idx].tpPrice = NormalizePrice(g_stack[idx].entryPrice - (g_rangeDistance * InpRewardRatio));
+            }
          }
       }
    }
@@ -1245,6 +1294,13 @@ string BuildOrderComment(int seqNum, ENUM_POSITION_TYPE dir)
 
 int ParseCommentSeqNum(string comment)
 {
+   int pos = StringFind(comment, "SEQ|");
+   if(pos >= 0)
+   {
+      string seqStr = StringSubstr(comment, pos + 4, 2);
+      return (int)StringToInteger(seqStr);
+   }
+
    string parts[];
    int count = StringSplit(comment, '|', parts);
    if(count >= 4 && parts[0] == "RHB")
