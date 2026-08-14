@@ -80,6 +80,7 @@ struct SequenceEntry
 input group "=== Reference Candle Settings ==="
 input ENUM_TIMEFRAMES InpRefTimeframe  = PERIOD_M5;              // Reference Timeframe
 input ENUM_REF_MODE   InpRefMode       = REF_MODE_SESSION_TIMES; // Reference Candle Mode
+input color           InpRefCandleColor= clrGold;                // Reference Candle Highlight Color
 
 input group "--- Reference Session 1 ---"
 input bool            InpEnableSession1= true;        // Enable Session 1
@@ -163,6 +164,7 @@ datetime          g_cycleStartTime      = 0;
 
 const string      PREFIX_HLINE_HIGH     = "RHB_RefHigh_";
 const string      PREFIX_HLINE_LOW      = "RHB_RefLow_";
+const string      PREFIX_BOX_REF        = "RHB_RefBox_";
 const string      GV_PREFIX             = "RHB_";
 
 // Forward declarations
@@ -257,6 +259,7 @@ void OnDeinit(const int reason)
    {
       ObjectsDeleteAll(0, PREFIX_HLINE_HIGH);
       ObjectsDeleteAll(0, PREFIX_HLINE_LOW);
+      ObjectsDeleteAll(0, PREFIX_BOX_REF);
       if(g_state == STATE_CYCLE_COMPLETE)
          ClearPersistentState();
    }
@@ -1513,15 +1516,17 @@ void ResetStack()
 }
 
 //+------------------------------------------------------------------+
-//| HELPER: Update Chart Visual Lines                                |
+//| HELPER: Update Chart Visual Lines & Highlight Box                |
 //+------------------------------------------------------------------+
 void UpdateChartVisuals()
 {
-   if(g_refHigh <= 0 || g_refLow <= 0) return;
+   if(g_refHigh <= 0 || g_refLow <= 0 || g_refCandleTime <= 0) return;
 
    string lineHighName = PREFIX_HLINE_HIGH + (string)InpMagicNumber;
    string lineLowName  = PREFIX_HLINE_LOW + (string)InpMagicNumber;
+   string boxName      = PREFIX_BOX_REF + (string)InpMagicNumber;
 
+   // 1. Draw/Update Ref High Horizontal Line
    if(ObjectFind(0, lineHighName) < 0)
       ObjectCreate(0, lineHighName, OBJ_HLINE, 0, 0, g_refHigh);
    else
@@ -1531,6 +1536,7 @@ void UpdateChartVisuals()
    ObjectSetInteger(0, lineHighName, OBJPROP_WIDTH, 2);
    ObjectSetString(0, lineHighName, OBJPROP_TEXT, "RHB Ref High (" + DoubleToString(g_refHigh, _Digits) + ")");
 
+   // 2. Draw/Update Ref Low Horizontal Line
    if(ObjectFind(0, lineLowName) < 0)
       ObjectCreate(0, lineLowName, OBJ_HLINE, 0, 0, g_refLow);
    else
@@ -1539,6 +1545,25 @@ void UpdateChartVisuals()
    ObjectSetInteger(0, lineLowName, OBJPROP_COLOR, clrOrangeRed);
    ObjectSetInteger(0, lineLowName, OBJPROP_WIDTH, 2);
    ObjectSetString(0, lineLowName, OBJPROP_TEXT, "RHB Ref Low (" + DoubleToString(g_refLow, _Digits) + ")");
+
+   // 3. Draw/Update Reference Candle Highlight Box
+   datetime t1 = g_refCandleTime;
+   datetime t2 = g_refCandleTime + PeriodSeconds(InpRefTimeframe);
+
+   if(ObjectFind(0, boxName) < 0)
+      ObjectCreate(0, boxName, OBJ_RECTANGLE, 0, t1, g_refHigh, t2, g_refLow);
+   else
+   {
+      ObjectMove(0, boxName, 0, t1, g_refHigh);
+      ObjectMove(0, boxName, 1, t2, g_refLow);
+   }
+
+   ObjectSetInteger(0, boxName, OBJPROP_COLOR, InpRefCandleColor);
+   ObjectSetInteger(0, boxName, OBJPROP_WIDTH, 2);
+   ObjectSetInteger(0, boxName, OBJPROP_STYLE, STYLE_SOLID);
+   ObjectSetInteger(0, boxName, OBJPROP_BACK, true); // Render behind price bars
+   ObjectSetInteger(0, boxName, OBJPROP_FILL, true); // Filled box
+   ObjectSetString(0, boxName, OBJPROP_TEXT, "RHB Reference Candle");
 
    ChartRedraw(0);
 }
@@ -1658,9 +1683,10 @@ void CloseAllCyclePositions(string reason)
    ResetStack();
    ClearPersistentState();
 
-   // 5. Delete chart visual lines
+   // 5. Delete chart visual lines & reference box
    ObjectsDeleteAll(0, PREFIX_HLINE_HIGH);
    ObjectsDeleteAll(0, PREFIX_HLINE_LOW);
+   ObjectsDeleteAll(0, PREFIX_BOX_REF);
 
    // 6. Transition state directly to WAITING FOR REFERENCE
    g_state         = STATE_WAITING_FOR_REFERENCE;
