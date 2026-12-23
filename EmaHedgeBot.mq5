@@ -3,7 +3,7 @@
 //|  EMA-direction entry + fixed hedge zone + staged TP + unwind SL  |
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2026, Range Hedge Bot"
-#property version   "1.00"
+#property version   "2.00"
 #property description "EMA 200 entry, alternating stop-order hedge between two fixed levels,"
 #property description "basket TP that widens by entry count, step-by-step SL unwind after the last entry."
 
@@ -17,7 +17,8 @@
 //   lower exit  = low level - TP distance    -> TP of every sell, SL of every buy
 //
 // The TP distance depends on how many entries have triggered. Entry 1 alone has
-// a TP and no SL. Once the last entry triggers, the newest position's SL moves
+// its own TP, and an SL beyond the hedge level that only matters if the hedge is missing.
+// Once the last entry triggers, the newest position's SL moves
 // to the entry price of the one before it; when that SL is hit, the next newest
 // gets the same treatment, and so on down. No new entries open while unwinding.
 
@@ -32,6 +33,12 @@ enum ENUM_PHASE
    PHASE_HALT    = 4  // Unknown trades found: needs the user
 };
 
+enum ENUM_DISTANCE_MODE
+{
+   DISTANCE_FIXED = 0, // Fixed: use the distances below as they are
+   DISTANCE_ATR   = 1  // ATR: hedge zone = ATR x multiplier, TPs keep their proportions
+};
+
 enum ENUM_TICKET_STATE
 {
    TICKET_UNKNOWN   = 0, // Terminal has not caught up yet: wait
@@ -42,13 +49,19 @@ enum ENUM_TICKET_STATE
 };
 
 //+------------------------------------------------------------------+
-//| INPUTS - all distances are PRICE distances (5.0 = $5 on XAUUSD)  |
+//| INPUTS - distances are PRICE distances (5.0 = $5 on XAUUSD)      |
 //+------------------------------------------------------------------+
 input group "=== Entry Signal ==="
 input ENUM_TIMEFRAMES InpEmaTimeframe = PERIOD_CURRENT; // EMA timeframe
 input int             InpEmaPeriod    = 200;            // EMA period
 
-input group "=== Distances (price units) ==="
+input group "=== Distance Mode ==="
+input ENUM_DISTANCE_MODE InpDistanceMode = DISTANCE_ATR; // Fixed or ATR-based distances
+input ENUM_TIMEFRAMES InpAtrTimeframe = PERIOD_H1;      // ATR timeframe
+input int             InpAtrPeriod    = 24;             // ATR period
+input double          InpAtrMultiplier = 3.0;           // Hedge zone = ATR x this
+
+input group "=== Distances (price units; in ATR mode only their proportions count) ==="
 input double InpHedgeZone   = 5.0;   // Hedge zone: gap between buy and sell levels
 input double InpTpStage1    = 5.0;   // TP distance: entry 1 only
 input double InpTpStage2    = 10.0;  // TP distance: stage 2
@@ -60,7 +73,7 @@ input group "=== Which entries use which stage ==="
 input int    InpStage2Last  = 4;     // Stage 2 = entry 2 up to this entry
 input int    InpStage3Last  = 8;     // Stage 3 ends at this entry
 input int    InpStage4Last  = 12;    // Stage 4 ends at this entry
-input int    InpMaxEntries  = 16;    // Last entry; the SL unwind starts here (2-16)
+input int    InpMaxEntries  = 8;     // Last entry; the SL unwind starts here (2-16)
 
 input group "=== Lot Sizes ==="
 input double InpLot1  = 0.01;        // Lot 1
@@ -80,6 +93,17 @@ input double InpLot14 = 1.20;        // Lot 14
 input double InpLot15 = 1.62;        // Lot 15
 input double InpLot16 = 2.19;        // Lot 16
 
+input group "=== Protection (0 = off) ==="
+input double InpMaxCycleLoss = 1000.0;// Close the whole cycle at this loss (account currency)
+input double InpMaxDailyLoss = 1000.0;// No new cycle today after losing this much
+input double InpMaxSpreadPct = 5.0;   // Entry 1 only: max spread as % of the hedge zone
+input bool   InpCheckMargin  = true;  // Start only if free margin covers every entry
+
+input group "=== Trading Hours for entry 1 (server time) ==="
+input int    InpStartHour    = 0;     // From this hour
+input int    InpEndHour      = 24;    // Until this hour (24 = all day)
+input int    InpFridayEnd    = 24;    // On Friday, until this hour
+
 input group "=== Execution ==="
 input ulong  InpMagicNumber = 200200; // Magic number (unique per chart)
 input ulong  InpDeviation   = 30;     // Max slippage for market orders (points)
@@ -89,6 +113,8 @@ input ulong  InpDeviation   = 30;     // Max slippage for market orders (points)
 //+------------------------------------------------------------------+
 CTrade     g_trade;
 int        g_emaHandle = INVALID_HANDLE;
+int        g_atrHandle = INVALID_HANDLE;
+string     g_blocked   = "";          // Why entry 1 is being held back
 double     g_lots[MAX_SEQ + 1];
 
 // Saved to terminal global variables so a restart resumes the cycle
@@ -99,12 +125,17 @@ int        g_top       = 0;           // Newest position still open while unwind
 double     g_low       = 0.0;         // Sell level
 double     g_high      = 0.0;         // Buy level
 ulong      g_ticket[MAX_SEQ + 1];     // Order ticket = position ticket, by entry number
+double     g_scale     = 1.0;         // Distance scale, fixed for the whole cycle
+double     g_realized  = 0.0;         // Result of positions already closed while unwinding
+double     g_dayResult = 0.0;         // Result of the cycles finished on g_day
+int        g_day       = 0;           // Day number of g_dayResult
 
 // Retry throttles, so a rejected request is not resent on every tick
 ulong      g_nextPlaceMs  = 0;
 ulong      g_nextModifyMs = 0;
 ulong      g_nextCloseMs  = 0;
 ulong      g_nextWarnMs   = 0;
+ulong      g_settleMs     = 0;
 
 //+------------------------------------------------------------------+
 //| INIT / DEINIT / TICK                                             |
@@ -132,6 +163,16 @@ int OnInit()
       return INIT_FAILED;
    }
 
+   if(InpDistanceMode == DISTANCE_ATR)
+   {
+      g_atrHandle = iATR(_Symbol, InpAtrTimeframe, InpAtrPeriod);
+      if(g_atrHandle == INVALID_HANDLE)
+      {
+         Print("[EHB] Could not create the ATR. Error ", GetLastError());
+         return INIT_FAILED;
+      }
+   }
+
    ResetCycle();
    if(LoadState())
       Print("[EHB] Resumed cycle: ", PhaseName(), ", entries triggered ", g_count);
@@ -144,11 +185,16 @@ void OnDeinit(const int reason)
 {
    if(g_emaHandle != INVALID_HANDLE)
       IndicatorRelease(g_emaHandle);
+   if(g_atrHandle != INVALID_HANDLE)
+      IndicatorRelease(g_atrHandle);
    Comment("");
 }
 
 void OnTick()
 {
+   if((g_phase == PHASE_BUILD || g_phase == PHASE_UNWIND) && CycleLossReached())
+      EndCycle();
+
    switch(g_phase)
    {
       case PHASE_IDLE:    ProcessIdle();    break;
@@ -190,13 +236,14 @@ void ProcessIdle()
    if(CopyBuffer(g_emaHandle, 0, 1, 1, ema) != 1) return;
    if(CopyClose(_Symbol, InpEmaTimeframe, 1, 1, close) != 1) return;
    if(close[0] == ema[0]) return;
+   if(!UpdateScale() || !EntryAllowed()) return;
 
    g_firstBuy = (close[0] > ema[0]);
    Print("[EHB] Signal: close ", DoubleToString(close[0], _Digits), (g_firstBuy ? " above" : " below"),
          " EMA ", DoubleToString(ema[0], _Digits), " -> ", (g_firstBuy ? "BUY" : "SELL"), " #1");
 
    double price = g_firstBuy ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double tp    = g_firstBuy ? price + InpTpStage1 : price - InpTpStage1;
+   double tp    = g_firstBuy ? price + TpDistance(1) : price - TpDistance(1);
    ulong ticket = SendMarket(1, 0.0, tp);
    if(ticket > 0)
    {
@@ -233,8 +280,8 @@ void ProcessBuild()
          {
             PositionSelectByTicket(g_ticket[1]);
             double entry = PositionGetDouble(POSITION_PRICE_OPEN);
-            g_low  = NormalizeDouble(g_firstBuy ? entry - InpHedgeZone : entry, _Digits);
-            g_high = NormalizeDouble(g_firstBuy ? entry : entry + InpHedgeZone, _Digits);
+            g_low  = NormalizeDouble(g_firstBuy ? entry - HedgeZone() : entry, _Digits);
+            g_high = NormalizeDouble(g_firstBuy ? entry : entry + HedgeZone(), _Digits);
             Print("[EHB] Levels set: buys at ", DoubleToString(g_high, _Digits),
                   ", sells at ", DoubleToString(g_low, _Digits));
          }
@@ -280,6 +327,7 @@ void ProcessUnwind()
    {
       if(reason == DEAL_REASON_TP || g_top == 1) { EndCycle(); return; }
       Print("[EHB] Unwind: entry #", g_top, " closed, moving SL of entry #", g_top - 1);
+      g_realized += ClosedResult(g_top);
       g_top--;
       SaveState();
    }
@@ -321,6 +369,19 @@ void ProcessClosing()
 {
    if(CountOwnTrades() == 0)
    {
+      // Give the terminal up to 10 seconds to report every closing deal
+      long reason = 0;
+      bool complete = true;
+      for(int seq = 1; seq <= MAX_SEQ; seq++)
+         if(g_ticket[seq] > 0 && GetTicketState(g_ticket[seq], reason) == TICKET_UNKNOWN) complete = false;
+      if(g_settleMs == 0) g_settleMs = GetTickCount64() + 10000;
+      if(!complete && GetTickCount64() < g_settleMs) return;
+
+      double result = 0.0;
+      for(int seq = 1; seq <= MAX_SEQ; seq++)
+         result += ClosedResult(seq);
+      AddDayResult(result);
+      Print("[EHB] Cycle result ", DoubleToString(result, 2), ", today ", DoubleToString(g_dayResult, 2));
       ResetCycle();
       SaveState();
       return;
@@ -351,13 +412,16 @@ bool IsBuy(int seq)
    return (seq % 2 == 1) ? g_firstBuy : !g_firstBuy;
 }
 
+double HedgeZone() { return InpHedgeZone * g_scale; }
+
 double TpDistance(int count)
 {
-   if(count <= 1)             return InpTpStage1;
-   if(count <= InpStage2Last) return InpTpStage2;
-   if(count <= InpStage3Last) return InpTpStage3;
-   if(count <= InpStage4Last) return InpTpStage4;
-   return InpTpStage5;
+   double distance = InpTpStage5;
+   if(count <= 1)                  distance = InpTpStage1;
+   else if(count <= InpStage2Last) distance = InpTpStage2;
+   else if(count <= InpStage3Last) distance = InpTpStage3;
+   else if(count <= InpStage4Last) distance = InpTpStage4;
+   return distance * g_scale;
 }
 
 double UpperExit(int count) { return NormalizeDouble(g_high + TpDistance(count), _Digits); }
@@ -372,6 +436,100 @@ bool ExitReached()
    if(open < 2) return false; // A single position is left to its own TP/SL
    return SymbolInfoDouble(_Symbol, SYMBOL_BID) <= LowerExit(g_count) ||
           SymbolInfoDouble(_Symbol, SYMBOL_ASK) >= UpperExit(g_count);
+}
+
+//+------------------------------------------------------------------+
+//| PROTECTION                                                       |
+//+------------------------------------------------------------------+
+// Distances are sized once, before entry 1, and never change during a cycle
+bool UpdateScale()
+{
+   g_scale = 1.0;
+   if(InpDistanceMode == DISTANCE_FIXED) return true;
+
+   double atr[1];
+   if(BarsCalculated(g_atrHandle) <= InpAtrPeriod) return false;
+   if(CopyBuffer(g_atrHandle, 0, 1, 1, atr) != 1 || atr[0] <= 0.0) return false;
+   g_scale = atr[0] * InpAtrMultiplier / InpHedgeZone;
+   return true;
+}
+
+// Filters for entry 1 only. Hedge orders are never held back by any of these.
+bool EntryAllowed()
+{
+   string why = "";
+   MqlDateTime now;
+   TimeToStruct(TimeCurrent(), now);
+   AddDayResult(0.0); // Rolls over to a new day
+
+   double spread  = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double minimum = MathMax(MinStopDistance(), _Point);
+   double nearest = MathMin(HedgeZone(), TpDistance(1));
+   for(int n = 2; n <= InpMaxEntries; n++)
+      nearest = MathMin(nearest, TpDistance(n));
+
+   if(now.hour < InpStartHour || now.hour >= InpEndHour || (now.day_of_week == 5 && now.hour >= InpFridayEnd))
+      why = "outside trading hours";
+   else if(InpMaxDailyLoss > 0.0 && g_dayResult <= -InpMaxDailyLoss)
+      why = "daily loss limit reached";
+   else if(InpMaxSpreadPct > 0.0 && spread > HedgeZone() * InpMaxSpreadPct / 100.0 + _Point / 100)
+      why = "spread too high for the hedge zone";
+   else if(nearest <= minimum + spread)
+      why = "distances are below the broker minimum";
+   else if(InpCheckMargin && !MarginCoversLadder())
+      why = "free margin does not cover all entries";
+
+   if(why != g_blocked)
+   {
+      g_blocked = why;
+      if(why != "") Print("[EHB] Entry 1 on hold: ", why);
+   }
+   return why == "";
+}
+
+// A hedge refused for margin is what breaks this strategy, so check up front that
+// the larger side of the full ladder, plus the allowed loss, fits in free margin.
+bool MarginCoversLadder()
+{
+   double odd = 0.0, even = 0.0, margin = 0.0;
+   for(int n = 1; n <= InpMaxEntries; n++)
+      if(n % 2 == 1) odd += g_lots[n]; else even += g_lots[n];
+   if(!OrderCalcMargin(ORDER_TYPE_BUY, _Symbol, MathMax(odd, even), SymbolInfoDouble(_Symbol, SYMBOL_ASK), margin))
+      return false;
+   return AccountInfoDouble(ACCOUNT_MARGIN_FREE) >= margin + InpMaxCycleLoss;
+}
+
+bool CycleLossReached()
+{
+   if(InpMaxCycleLoss <= 0.0) return false;
+   double result = g_realized;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(PositionGetTicket(i) > 0 && IsOwnPosition())
+         result += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+   if(result > -InpMaxCycleLoss) return false;
+   Print("[EHB] Cycle loss limit reached: ", DoubleToString(result, 2));
+   return true;
+}
+
+// Profit, swap and commission of one closed entry
+double ClosedResult(int seq)
+{
+   double result = 0.0;
+   if(g_ticket[seq] == 0 || !HistorySelectByPosition((long)g_ticket[seq])) return 0.0;
+   for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+   {
+      ulong deal = HistoryDealGetTicket(i);
+      result += HistoryDealGetDouble(deal, DEAL_PROFIT) + HistoryDealGetDouble(deal, DEAL_SWAP) +
+                HistoryDealGetDouble(deal, DEAL_COMMISSION);
+   }
+   return result;
+}
+
+void AddDayResult(double result)
+{
+   int today = (int)(TimeCurrent() / 86400);
+   if(today != g_day) { g_day = today; g_dayResult = 0.0; }
+   g_dayResult += result;
 }
 
 //+------------------------------------------------------------------+
@@ -457,6 +615,8 @@ void SyncStops(int newest)
       double tp = IsBuy(seq) ? upper : lower;
       if(g_count > 1)
          sl = IsBuy(seq) ? lower : upper;
+      else // Beyond the hedge level: only reached if the hedge order is missing
+         sl = IsBuy(seq) ? LowerExit(2) : UpperExit(2);
       if(g_phase == PHASE_UNWIND && seq == newest && seq > 1)
          sl = NormalizeDouble(EntryPrice(seq - 1), _Digits);
 
@@ -607,6 +767,10 @@ void SaveState()
    GlobalVariableSet(Key("Top"), g_top);
    GlobalVariableSet(Key("Low"), g_low);
    GlobalVariableSet(Key("High"), g_high);
+   GlobalVariableSet(Key("Scale"), g_scale);
+   GlobalVariableSet(Key("Realized"), g_realized);
+   GlobalVariableSet(Key("Day"), g_day);
+   GlobalVariableSet(Key("DayResult"), g_dayResult);
    for(int seq = 1; seq <= MAX_SEQ; seq++)
       GlobalVariableSet(Key("T" + IntegerToString(seq)), (double)g_ticket[seq]);
    GlobalVariableSet(Key("Phase"), (double)g_phase);
@@ -616,6 +780,11 @@ void SaveState()
 bool LoadState()
 {
    if(!GlobalVariableCheck(Key("Phase"))) return false;
+   if(GlobalVariableCheck(Key("Day")))
+   {
+      g_day       = (int)GlobalVariableGet(Key("Day"));
+      g_dayResult = GlobalVariableGet(Key("DayResult"));
+   }
    ENUM_PHASE phase = (ENUM_PHASE)(int)GlobalVariableGet(Key("Phase"));
    if(phase == PHASE_IDLE) return false;
 
@@ -625,6 +794,8 @@ bool LoadState()
    g_top      = (int)GlobalVariableGet(Key("Top"));
    g_low      = GlobalVariableGet(Key("Low"));
    g_high     = GlobalVariableGet(Key("High"));
+   g_scale    = GlobalVariableCheck(Key("Scale")) ? GlobalVariableGet(Key("Scale")) : 1.0; // 1.0 = cycle from v1
+   g_realized = GlobalVariableCheck(Key("Realized")) ? GlobalVariableGet(Key("Realized")) : 0.0;
    for(int seq = 1; seq <= MAX_SEQ; seq++)
       g_ticket[seq] = (ulong)GlobalVariableGet(Key("T" + IntegerToString(seq)));
    return true;
@@ -637,6 +808,9 @@ void ResetCycle()
    g_top   = 0;
    g_low   = 0.0;
    g_high  = 0.0;
+   g_scale    = 1.0;
+   g_realized = 0.0;
+   g_settleMs = 0;
    for(int seq = 0; seq <= MAX_SEQ; seq++)
       g_ticket[seq] = 0;
 }
@@ -663,6 +837,12 @@ bool ValidateInputs()
    if(InpEmaPeriod < 1 || InpStage2Last < 2 || InpStage3Last < InpStage2Last || InpStage4Last < InpStage3Last)
    {
       Alert("[EHB] Check the EMA period, and that the stage end entries are in increasing order.");
+      return false;
+   }
+   if(InpAtrPeriod < 1 || InpAtrMultiplier <= 0.0 || InpMaxCycleLoss < 0.0 || InpMaxDailyLoss < 0.0 ||
+      InpMaxSpreadPct < 0.0 || InpStartHour < 0 || InpEndHour > 24 || InpStartHour >= InpEndHour)
+   {
+      Alert("[EHB] Check the ATR, protection and trading hour inputs.");
       return false;
    }
    double minDist = MathMax(MinStopDistance(), _Point);
@@ -696,6 +876,10 @@ void PrintExitTable()
    double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    if(tickSize <= 0) return;
 
+   double scale = g_scale;
+   if(g_phase == PHASE_IDLE && !UpdateScale())
+      Print("[EHB] ATR not ready yet: results below use the unscaled distances");
+
    double odd = 0.0, even = 0.0;
    for(int n = 1; n <= InpMaxEntries; n++)
    {
@@ -703,10 +887,11 @@ void PrintExitTable()
       double win    = (n % 2 == 1) ? odd : even;
       double lose   = (n % 2 == 1) ? even : odd;
       double tpDist = TpDistance(n);
-      double result = (win * tpDist - lose * (InpHedgeZone + tpDist)) / tickSize * tickValue;
+      double result = (win * tpDist - lose * (HedgeZone() + tpDist)) / tickSize * tickValue;
       Print("[EHB] Exit at TP after entry #", n, ": lots open ", DoubleToString(odd + even, 2),
             ", result ", DoubleToString(result, 2), (result < 0 ? "  <-- LOSS, lots too small" : ""));
    }
+   g_scale = scale;
 }
 
 string PhaseName()
@@ -727,6 +912,9 @@ void ShowStatus()
    if(MQLInfoInteger(MQL_TESTER) && !MQLInfoInteger(MQL_VISUAL_MODE)) return;
 
    string text = "EMA Hedge Bot: " + PhaseName();
+   if(g_phase == PHASE_IDLE && g_blocked != "")
+      text += "\nOn hold: " + g_blocked;
+   text += "\nToday: " + DoubleToString(g_dayResult, 2);
    if(g_count > 0)
       text += "\nEntries triggered: " + IntegerToString(g_count) + " / " + IntegerToString(InpMaxEntries) +
               "\nBuy level: "  + DoubleToString(g_high, _Digits) + "   Sell level: " + DoubleToString(g_low, _Digits) +

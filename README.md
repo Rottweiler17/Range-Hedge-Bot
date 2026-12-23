@@ -126,11 +126,14 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 
 A separate EA with its own rules; it does not share settings or logic with `RangeHedgeBot.mq5`.
 
-- **Entry 1**: last closed candle above the EMA 200 = buy, below = sell. TP 5, no SL. If it hits TP, the waiting hedge order is deleted and a new entry 1 opens from the EMA.
+- **Entry 1**: last closed candle above the EMA 200 = buy, below = sell. TP 5, and a backup SL that is only reached if the hedge order is missing. If it hits TP, the waiting hedge order is deleted and a new entry 1 opens from the EMA.
 - **Hedge**: opposite stop order one hedge zone (5) away. Entries then alternate between the same two levels.
 - **TP by entries triggered** (applied to all open positions): 1 = 5, 2-4 = 10, 5-8 = 12.5, 9-12 = 15, 13-16 = 17.5. From entry 2, each side's SL is the other side's TP.
-- **Unwind, only after entry 16**: SL of #16 = entry price of #15. When it is hit, SL of #15 = entry price of #14, and so on. No new entries open. #1 has no earlier entry, so it keeps its normal SL.
+- **Unwind, only after the last entry** (`InpMaxEntries`, default 8, up to 16): SL of the last entry = entry price of the one before it. When it is hit, the next one down gets the same treatment, and so on. No new entries open. #1 has no earlier entry, so it keeps its normal SL.
 - **Cycle end**: when either outer exit is reached (or a position is closed by hand before the unwind), everything left is closed and the EA starts again.
+- **Distances**: in ATR mode (default) the hedge zone is H1 ATR(24) x `InpAtrMultiplier` (3), sized once per cycle, and every TP keeps its proportion to the zone. In fixed mode the distances are used as typed.
+- **Protection**: loss cap per cycle, daily loss cap, spread limit, margin check for all entries, and trading hours. The filters only hold back entry 1, never a hedge. The caps are in account currency and work only while MT5 is running; a price gap can exceed them. **Set them, and the lots, to suit the account.**
+- **Original v1 behaviour**: `InpDistanceMode` = Fixed, `InpMaxEntries` = 16, both loss caps and `InpMaxSpreadPct` = 0, `InpCheckMargin` = false.
 - All distances (in price units), stage boundaries and the 16 lots are inputs. The Experts log prints the basket result for every step at startup.
 
 ---
