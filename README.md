@@ -122,6 +122,19 @@ Unlike traditional grid EAs that continuously delete and replace pending orders,
 
 ---
 
+## EMA Hedge Bot (`EmaHedgeBot.mq5`)
+
+A separate EA with its own rules; it does not share settings or logic with `RangeHedgeBot.mq5`.
+
+- **Entry 1**: last closed candle above the EMA 200 = buy, below = sell. TP 5, no SL. If it hits TP, the waiting hedge order is deleted and a new entry 1 opens from the EMA.
+- **Hedge**: opposite stop order one hedge zone (5) away. Entries then alternate between the same two levels.
+- **TP by entries triggered** (applied to all open positions): 1 = 5, 2-4 = 10, 5-8 = 12.5, 9-12 = 15, 13-16 = 17.5. From entry 2, each side's SL is the other side's TP.
+- **Unwind, only after entry 16**: SL of #16 = entry price of #15. When it is hit, SL of #15 = entry price of #14, and so on. No new entries open. #1 has no earlier entry, so it keeps its normal SL.
+- **Cycle end**: when either outer exit is reached (or a position is closed by hand before the unwind), everything left is closed and the EA starts again.
+- All distances (in price units), stage boundaries and the 16 lots are inputs. The Experts log prints the basket result for every step at startup.
+
+---
+
 ## 💻 Project Files
 
 - [RangeHedgeBot.mq5](file:///d:/Trading/Range%20Hedge%20Bot/RangeHedgeBot.mq5) — Multi-session production-hardened Expert Advisor.
