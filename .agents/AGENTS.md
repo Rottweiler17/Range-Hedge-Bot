@@ -7,6 +7,7 @@ This repository contains the **MT5 Range Hedge Bot Expert Advisor** (Multi-Sessi
 ### 1. File Structure
 - `RangeHedgeBot.mq5`: Main MT5 EA source code (single modular file).
 - `EmaHedgeBot.mq5`: Separate EMA 200 hedge EA (staged TP, uses SL). Rules are in `README.md`; the rules in this file apply only to `RangeHedgeBot.mq5`.
+- `NasdaqMomentumBot.mq5`: Separate intraday momentum EA for USTEC (uses SL, no hedging). Rules are in `README.md`; the rules in this file do not apply to it.
 - `Updates.md`: Production hardening & bug-fix specification (53 sections).
 - `Task.md`: Complete functional specification document (50 sections).
 - `README.md`: System overview, user inputs, state machine diagram, and rules.

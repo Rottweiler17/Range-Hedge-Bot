@@ -138,6 +138,19 @@ A separate EA with its own rules; it does not share settings or logic with `Rang
 
 ---
 
+## Nasdaq Momentum Bot (`NasdaqMomentumBot.mq5`)
+
+A separate intraday EA for USTEC / NAS100. Not a hedge or grid: one position at a time, closed every day. Based on Zarattini, Aziz & Barbon, "Beat the Market" (SSRN 4824172).
+
+- **Noise area**: average move from the 09:30 New York open at each half hour, over the last 14 sessions, placed around today's open and the previous close.
+- **Checks** every 30 minutes, 10:00 to 15:30 New York. Buy above the area and VWAP, sell below both. Leave when price is back inside the area or crosses VWAP. Everything is closed at 15:55.
+- **Size**: 10% yearly volatility target, at most 4x leverage, rounded down. If the minimum lot is too big for the account, it does not trade.
+- **Protection**: broker-side stop loss (2 typical daily moves), 2% daily loss limit, spread limit, late-entry limit, US holidays and early closes skipped.
+- **Server clock**: `InpServerGmtWinter` and `InpServerDst` must match the broker. Live, a mismatch raises an alert and blocks entries. **The Strategy Tester cannot check this**, so confirm it before trusting a backtest.
+- **Simulated on M1 data, July 2021 to December 2026** (1.8 basis points per round trip): Sharpe 1.27 for 2021-24 and 0.72 for 2025-26, max drawdown 5.3%, 40% winning trades. Costs matter: at double the cost most of the profit is gone.
+
+---
+
 ## 💻 Project Files
 
 - [RangeHedgeBot.mq5](file:///d:/Trading/Range%20Hedge%20Bot/RangeHedgeBot.mq5) — Multi-session production-hardened Expert Advisor.
